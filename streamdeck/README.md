@@ -21,7 +21,7 @@ colour therefore stays exact at every level, the same way Glorious Core does it.
 Live effects are drawn on the PC at 30 frames per second and sent with the mouse's RAM-only direct colour
 command, so they never write to the mouse and cause no wear. While one runs, the Brightness action dims the
 effect. Any colour button, or pressing the running effect again, ends it. Stopping puts the saved lighting back,
-which costs one settings write, the same as a colour change. An effect resumes when Stream Deck restarts.
+which costs one settings write, the same as a colour change. Effects run in the app's background service, so they keep going when Stream Deck closes.
 
 ## How it works
 - `src/bridge.ts` starts `gmu.exe serve` and keeps it running. It finds the app through

@@ -56,7 +56,10 @@ other
   apply                  re-send everything for the profile
   import-core            (re)import settings from Glorious Core
   list                   show the mouse's HID interfaces
-  serve                  JSON-lines server on stdin/stdout (used by the Stream Deck plugin)
+  serve                  JSON-lines bridge on stdin/stdout to the service (used by the Stream Deck plugin)
+  service                run the background service (normally started automatically)
+  service-stop           stop it: ends any live effect and restores the saved lighting
+  autostart on|off       start the service when you log in to Windows
 
 --profile N picks which onboard profile a command edits (default: the active one).
 """
@@ -1315,72 +1318,290 @@ def _startup_found(mouse, engine, resume):
             log("could not resume live effect\n" + traceback.format_exc())
 
 
-def serve():
-    """Line-based JSON server for the Stream Deck plugin. Keeps the mouse open between commands.
+# ---------------------------------------------------------------- background service
+#
+# One background process (the "service") owns the mouse and runs live effects. Every interface (the command line,
+# the desktop app, the Stream Deck plugin) sends it commands over a local named pipe, so closing an interface never
+# stops an effect, and two interfaces never fight over the mouse. The service starts on demand, or with Windows if
+# the user turns that on.
 
-    in:  {"id": 1, "args": ["dpi", "800"]}     ("args": ["state"] just returns the state)
-    out: {"id": 1, "ok": true, "error": null, "result": ..., "state": {...}}
+APP_VERSION = "1.0.1"
+# Clients restart a service that runs different code: the version for the packaged app, the file time from source.
+CODE_STAMP = APP_VERSION if FROZEN else f"src-{os.path.getmtime(os.path.abspath(__file__)):.0f}"
+KEY_PATH = os.path.join(DATA_DIR, "service.key")  # shared secret: only this user's copies can connect
 
-    A live effect runs on a background thread here, and resumes when the server starts if it was running before.
-    """
+
+def _pipe_name():
+    # hash() is randomised per process for str; use a stable digest so every process agrees on the name.
+    import hashlib
+    return r"\\.\pipe\GloryMouseUnlock-" + hashlib.sha1(os.path.normcase(DATA_DIR).encode()).hexdigest()[:12]
+
+
+PIPE = _pipe_name()
+
+
+def _key(create=False):
+    try:
+        with open(KEY_PATH, "rb") as f:
+            k = f.read()
+        if len(k) >= 16:
+            return k
+    except OSError:
+        pass
+    if not create:
+        return None
+    import secrets
+    k = secrets.token_bytes(32)
+    with open(KEY_PATH, "wb") as f:
+        f.write(k)
+    return k
+
+
+def service_call(req, timeout=None):
+    """Send one request to the service and return its reply; None if the service isn't running."""
+    from multiprocessing.connection import Client
+    key = _key()
+    if key is None:
+        return None
+    try:
+        conn = Client(PIPE, family="AF_PIPE", authkey=key)
+    except (OSError, EOFError):
+        return None
+    try:
+        conn.send(req)
+        if timeout is not None and not conn.poll(timeout):
+            return None
+        return conn.recv()
+    except (OSError, EOFError):
+        return None
+    finally:
+        conn.close()
+
+
+def service_command():
+    """How to start the service without any window."""
+    if FROZEN:
+        gmu = os.path.join(HERE, "gmu.exe")
+        return [gmu, "service"] if os.path.exists(gmu) else [sys.executable, "--background"]
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return [pyw if os.path.exists(pyw) else sys.executable, "-I", os.path.abspath(__file__), "service"]
+
+
+def ensure_service(wait=10.0):
+    """Make sure the right version of the service is running; start it if not. Returns True when it answers."""
+    import subprocess
+    r = service_call({"ping": True}, timeout=3)
+    if r and r.get("stamp") == CODE_STAMP:
+        return True
+    if r:  # an older copy: ask it to step down (it restores the lighting; the new one resumes the effect)
+        service_call({"quit": True}, timeout=5)
+        for _ in range(50):
+            if service_call({"ping": True}, timeout=1) is None:
+                break
+            time.sleep(0.1)
+    env = dict(os.environ)
+    if FROZEN:  # the service unpacks its own copy instead of sharing this short-lived process's temp folder
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    flags = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    for extra in (0x01000000, 0):  # CREATE_BREAKAWAY_FROM_JOB, so it outlives the app that started it
+        try:
+            subprocess.Popen(service_command(), creationflags=flags | extra, close_fds=True, cwd=HERE, env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            break
+        except OSError:
+            continue
+    end = time.time() + wait
+    while time.time() < end:
+        r = service_call({"ping": True}, timeout=1)
+        if r and r.get("stamp") == CODE_STAMP:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def service():
+    """The background service: owns the mouse, runs live effects, answers requests on the named pipe."""
     import contextlib
     import io
+    from multiprocessing.connection import Listener
 
+    try:
+        listener = Listener(PIPE, family="AF_PIPE", authkey=_key(create=True))
+    except OSError:
+        return  # already running
+    log(f"service started ({CODE_STAMP})")
     parser = build_parser()
     mouse = Mouse()
     mouse.verbose = False
-    engine = LiveEngine(mouse, watch=True)
-    # Always UTF-8 on the pipes (the packaged .exe would otherwise use the Windows code page); -sig drops a BOM.
-    sys.stdin.reconfigure(encoding="utf-8-sig")
-    sys.stdout.reconfigure(encoding="utf-8")
-    out = sys.stdout
-    with contextlib.redirect_stdout(io.StringIO()):
+    engine = LiveEngine(mouse, watch=True)  # still steps aside for direct-mode tools such as demo.py
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         startup(mouse, engine, wait=True)
-    for line in sys.stdin:
-        line = line.strip().lstrip("\ufeff")
-        if not line:
-            continue
-        req_id, ok, err, result = None, True, None, None
+    stopping = threading.Event()
+
+    def execute(args):
+        ok, err, result = True, None, None
+        captured = io.StringIO()
         try:
-            req = json.loads(line)
-            req_id, args = req.get("id"), [str(x) for x in req.get("args", [])]
-            if args != ["state"]:
-                captured = io.StringIO()
+            if args:
                 with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
                     try:
                         with COMMAND_LOCK:
-                            result = run(parser.parse_args(["-q", *args]), mouse, engine)
+                            result = run(parser.parse_args(args), mouse, engine)
                     except SystemExit as e:
                         if e.code not in (0, None):
                             ok, err = False, str(e.code) if not isinstance(e.code, int) else captured.getvalue().strip()
-        except Exception as e:  # keep serving whatever happens
+        except Exception as e:
             ok, err = False, f"{type(e).__name__}: {e}"
             log(traceback.format_exc())
         if not ok:
-            log(f"serve {line}\n{err}")
+            log(f"service {' '.join(args)}\n{err}")
         try:
             state = load_state()
         except Exception:
             state = None
-        out.write(json.dumps({"id": req_id, "ok": ok, "error": err, "result": result, "live_running": engine.running,
-                              "device": device_info(mouse), "state": state}) + "\n")
-        out.flush()
-    # Stream Deck closed the plugin: put the saved lighting back rather than freezing on an effect frame.
-    # state.json keeps "live", so the effect resumes next time.
+        return {"ok": ok, "error": err, "result": result, "output": captured.getvalue(), "live_running": engine.running,
+                "device": device_info(mouse), "state": state}
+
+    def handle(conn):
+        try:
+            while True:
+                req = conn.recv()
+                if req.get("ping"):
+                    conn.send({"ok": True, "stamp": CODE_STAMP, "pid": os.getpid()})
+                elif req.get("quit"):
+                    conn.send({"ok": True})
+                    stopping.set()
+                    service_call({"ping": True}, timeout=1)  # wakes accept() below
+                    return
+                else:
+                    conn.send(execute([str(x) for x in req.get("args", [])]))
+        except (EOFError, OSError):
+            pass
+        finally:
+            conn.close()
+
+    while not stopping.is_set():
+        try:
+            conn = listener.accept()
+        except Exception:  # a client with the wrong key, or a broken connection
+            continue
+        if stopping.is_set():
+            conn.close()
+            break
+        threading.Thread(target=handle, args=(conn,), daemon=True).start()
+    listener.close()
+    with COMMAND_LOCK:
+        try:
+            engine.stop(restore=True)  # "live" stays in state.json, so the next service resumes the effect
+        except BaseException:
+            pass
+        mouse.close()
+    log("service stopped")
+
+
+def serve():
+    """Line-based JSON bridge for the Stream Deck plugin, forwarding to the background service.
+
+    in:  {"id": 1, "args": ["dpi", "800"]}     ("args": ["state"] just returns the state)
+    out: {"id": 1, "ok": true, "error": null, "result": ..., "live_running": ..., "device": ..., "state": {...}}
+
+    When Stream Deck closes, only this bridge ends: the service, and any live effect, keeps running.
+    """
+    # Always UTF-8 on the pipes (the packaged .exe would otherwise use the Windows code page); -sig drops a BOM.
+    sys.stdin.reconfigure(encoding="utf-8-sig")
+    sys.stdout.reconfigure(encoding="utf-8")
+    if not ensure_service():
+        log("serve: could not start the service")
+    for line in sys.stdin:
+        line = line.strip().lstrip("\ufeff")
+        if not line:
+            continue
+        req_id = None
+        try:
+            req = json.loads(line)
+            req_id, args = req.get("id"), [str(x) for x in req.get("args", [])]
+            args = [] if args == ["state"] else ["-q", *args]
+            reply = service_call({"args": args})
+            if reply is None and ensure_service():  # the service was stopped or restarted: try once more
+                reply = service_call({"args": args})
+            if reply is None:
+                reply = {"ok": False, "error": "the GloryMouseUnlock service isn't running", "state": None}
+        except Exception as e:
+            reply = {"ok": False, "error": f"{type(e).__name__}: {e}", "state": None}
+            log(traceback.format_exc())
+        reply.pop("output", None)
+        sys.stdout.write(json.dumps({"id": req_id, **reply}) + "\n")
+        sys.stdout.flush()
+
+
+# ---------------------------------------------------------------- start with Windows (opt-in)
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_command():
+    if FROZEN:
+        app = os.path.join(HERE, APP_NAME + ".exe")
+        exe = app if os.path.exists(app) else sys.executable
+        return f'"{exe}" --background' if exe == app else f'"{exe}" service'
+    return " ".join(f'"{x}"' if " " in x or "\\" in x else x for x in service_command())
+
+
+def get_autostart():
+    import winreg
     try:
-        engine.stop(restore=True)
-    except BaseException:
-        pass
-    mouse.close()
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            return winreg.QueryValueEx(k, APP_NAME)[0]
+    except OSError:
+        return None
+
+
+def set_autostart(on):
+    """Start the service when you log in to Windows, so live effects come back without opening anything."""
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, autostart_command())
+        else:
+            try:
+                winreg.DeleteValue(k, APP_NAME)
+            except FileNotFoundError:
+                pass
 
 
 def main():
     register_install()
-    if sys.argv[1:] == ["serve"]:
+    cmd = sys.argv[1:2]
+    if cmd == ["serve"]:
         serve()
         return
-    a = build_parser().parse_args()
+    if cmd == ["service"]:
+        service()
+        return
+    if cmd == ["service-stop"]:
+        print("stopped" if service_call({"quit": True}, timeout=5) else "not running")
+        return
+    if cmd == ["autostart"]:
+        if sys.argv[2:3] in (["on"], ["off"]):
+            set_autostart(sys.argv[2] == "on")
+        print("start with Windows:", "on" if get_autostart() else "off")
+        return
+    a = build_parser().parse_args()  # parse here first, for local error messages and --help
     try:
+        if a.cmd != "list" and not (a.cmd == "live" and a.seconds):
+            # Through the service when it's running; a live effect starts it, so the effect outlives this command.
+            running = service_call({"ping": True}, timeout=3) is not None
+            if running or a.cmd == "live":
+                if not ensure_service():
+                    raise SystemExit("could not start the GloryMouseUnlock service")
+                r = service_call({"args": sys.argv[1:]})
+                if r is None:
+                    raise SystemExit("the GloryMouseUnlock service stopped")
+                if r.get("output"):
+                    print(r["output"], end="")
+                if not r["ok"]:
+                    raise SystemExit(r["error"])
+                return
         run(a)
     except SystemExit as e:
         if e.code not in (0, None) and not isinstance(e.code, int):

@@ -27,6 +27,11 @@ Three ways to use it, all sharing the same settings:
 | **Stream Deck plugin** | buttons and dials for colour, live effects, brightness, DPI and profiles. |
 | **Command line** | `gmu.exe`: for scripts, hotkeys (AutoHotkey etc.) or anything else. |
 
+Behind all three is one small **background service** that owns the mouse and runs live effects. It starts by
+itself when needed, so closing the app or Stream Deck never stops an effect. Turn on **Start with Windows** in the
+app (or `gmu autostart on`) and your effect comes back by itself after a restart. `gmu service-stop` stops it and
+puts the mouse's saved lighting back.
+
 ## Supported mice
 
 | Mouse | Status |
@@ -88,7 +93,8 @@ instead of the installed app.
 | `tools/` | research scripts: reading Glorious Core's app package, and disassembling firmware images (you supply the files) |
 
 All the logic lives in `o2mini.py`, so a new interface (a tray icon, a web page, another macro pad) only needs to
-run its commands or talk to `gmu serve` (one JSON request per line on stdin, one reply per line on stdout).
+run `gmu` commands or talk to `gmu serve` (one JSON request per line on stdin, one reply per line on stdout), which
+forwards to the service.
 
 ## Command line examples
 
@@ -103,6 +109,8 @@ gmu bind back key:ctrl+shift+F5
 gmu bind forward media:PlayPause
 gmu profile 2
 gmu sync                             (read the mouse's saved settings)
+gmu autostart on                     (start the service with Windows)
+gmu service-stop                     (stop live effects and the service)
 ```
 
 `gmu --help` lists everything.

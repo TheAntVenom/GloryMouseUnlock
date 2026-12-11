@@ -2,9 +2,12 @@
 
     python gui.py
 
-A thin interface: every change runs the same command the command line and the Stream Deck plugin use
-(o2mini.run), so all the logic and every safety check stay in o2mini.py. Commands run on a worker thread so the
-window never freezes; a slider sends one change when you let go of it.
+A thin interface: every change is sent to the GloryMouseUnlock background service (o2mini.py), the same one the
+command line and the Stream Deck plugin use, so all the logic and every safety check stay there. Live effects keep
+running after this window closes. Commands run on a worker thread so the window never freezes; a slider sends one
+change when you let go of it.
+
+    GloryMouseUnlock.exe --background     just start the service, no window (used for "Start with Windows")
 """
 import contextlib
 import io
@@ -12,6 +15,7 @@ import os
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import colorchooser, ttk
 
@@ -43,15 +47,13 @@ USES_SPEED = {"breathing-single", "breathing", "seamless-breathing", "glorious",
 
 
 class Worker:
-    """Runs o2mini commands one at a time off the UI thread. A newer job with the same key replaces an older one
-    still waiting, so dragging through many values sends only the last."""
+    """Sends commands to the service one at a time off the UI thread. A newer job with the same key replaces an
+    older one still waiting, so dragging through many values sends only the last."""
 
     def __init__(self, app):
         self.app = app
-        self.parser = m.build_parser()
-        self.mouse = m.Mouse()
-        self.mouse.verbose = False
-        self.engine = m.LiveEngine(self.mouse, watch=True)
+        self.device = None  # from the service's last reply
+        self.live_running = False
         self.q = queue.Queue()
         self.pending = {}
         self.lock = threading.Lock()
@@ -77,8 +79,20 @@ class Worker:
             else:
                 with self.lock:
                     args, done = self.pending.pop(item)
-                err = self._guard(lambda: m.run(self.parser.parse_args(["-q", *args]), self.mouse, self.engine))
+                err = self._guard(lambda: self._send(["-q", *args]))
             self.app.root.after(0, self.app.after_command, err, done)
+
+    def _send(self, args):
+        r = m.service_call({"args": args})
+        if r is None:
+            if not m.ensure_service():
+                raise SystemExit("couldn't start the GloryMouseUnlock service")
+            r = m.service_call({"args": args})
+            if r is None:
+                raise SystemExit("the GloryMouseUnlock service isn't answering")
+        self.device, self.live_running = r.get("device"), r.get("live_running", False)
+        if not r["ok"]:
+            raise SystemExit(r["error"] or "failed")
 
     @staticmethod
     def _guard(fn):
@@ -107,7 +121,7 @@ class App:
         self._build()
         self.worker = Worker(self)
         self.status("Looking for the mouse…")
-        self.worker.call(lambda: m.startup(self.worker.mouse, self.worker.engine, resume=False))
+        self.worker.call(self.connect)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
     # ---- layout ---------------------------------------------------------------------------------------------
@@ -132,6 +146,8 @@ class App:
         s.configure("TCombobox", arrowcolor=FG, background="#2c2f37", padding=4, **edge)
         s.map("TCombobox", fieldbackground=[("readonly", BG)], foreground=[("readonly", FG)])
         s.configure("Horizontal.TScale", background=PANEL, troughcolor=BG)
+        s.configure("Bg.TCheckbutton", background=BG, foreground=DIM, indicatorbackground=PANEL, indicatorforeground=ACCENT)
+        s.map("Bg.TCheckbutton", background=[("active", BG)], indicatorbackground=[("selected", PANEL)])
         self.root.option_add("*TCombobox*Listbox.background", BG)
         self.root.option_add("*TCombobox*Listbox.foreground", FG)
 
@@ -206,6 +222,10 @@ class App:
         pb.pack(side="left", padx=8)
         pb.bind("<<ComboboxSelected>>", lambda e: self.cmd(["polling", self.poll_var.get().split()[0]], "polling"))
 
+        self.autostart_var = tk.BooleanVar(value=bool(m.get_autostart()))
+        ttk.Checkbutton(wrap, text="Start with Windows (brings live effects back after a restart)",
+                        variable=self.autostart_var, command=self.toggle_autostart,
+                        style="Bg.TCheckbutton").pack(anchor="w", pady=(0, 8))
         self.status_label = ttk.Label(wrap, text="", style="Sub.TLabel", wraplength=460, justify="left")
         self.status_label.pack(anchor="w")
 
@@ -293,7 +313,7 @@ class App:
         except Exception as e:
             self.status(f"could not read settings: {e}", error=True)
             return
-        dev = self.worker.mouse.device
+        dev = self.worker.device
         self.updating = True
         try:
             if dev:
@@ -313,12 +333,12 @@ class App:
             prof = state["profiles"][str(active)]
             live = state.get("live")
             lt = prof["lighting"]
-            if live and self.worker.engine.running:
+            if live and self.worker.live_running:
                 self.mode_var.set(next(x[0] for x in MODES if x[1] == "live" and x[2] == live["name"]))
                 self.color = live["color"]
                 self.bright_var.set(live["brightness"])
                 self.speed_var.set(live["speed"])
-                self.live_note.configure(text="Live effects run from this PC while this window is open, "
+                self.live_note.configure(text="Live effects run in the background, even after this window closes, "
                                               "and change nothing saved on the mouse.")
             else:
                 self.mode_var.set(next((x[0] for x in MODES if x[1] == "builtin" and x[2] == lt["effect"]), MODES[0][0]))
@@ -355,19 +375,24 @@ class App:
     def status(self, text, error=False):
         self.status_label.configure(text=text, foreground="#ff6b6b" if error else DIM)
 
-    def close(self):
-        def done():
-            self.root.destroy()
-        self.status("Closing…")
+    def connect(self):
+        if not m.ensure_service():
+            raise SystemExit("couldn't start the GloryMouseUnlock service")
+        for _ in range(15):  # the service may still be looking for the mouse
+            self.worker._send([])
+            if self.worker.device:
+                return
+            time.sleep(0.4)
 
-        def stop():
-            if self.worker.engine.running:
-                self.worker.engine.stop(restore=True)
-                st = m.load_state()
-                if (st.get("live") or {}).get("owner") == m.OWNER:
-                    m.set_live(st, None)
-            self.worker.mouse.close()
-        self.worker.call(stop, done)
+    def toggle_autostart(self):
+        try:
+            m.set_autostart(self.autostart_var.get())
+        except OSError as e:
+            self.status(f"couldn't change the start-up setting: {e}", error=True)
+        self.autostart_var.set(bool(m.get_autostart()))
+
+    def close(self):
+        self.root.destroy()  # the service, and any live effect, keeps running
 
     def run(self):
         self.refresh()
@@ -376,6 +401,9 @@ class App:
 
 def main():
     m.register_install()
+    if "--background" in sys.argv[1:]:
+        m.service()
+        return
     App().run()
 
 

@@ -17,3 +17,6 @@ release/
 
 # scratch
 tmp/
+
+# the background service's local secret
+service.key
