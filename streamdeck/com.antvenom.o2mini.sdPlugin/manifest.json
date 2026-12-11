@@ -1,0 +1,128 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "UUID": "com.antvenom.o2mini",
+  "Name": "GloryMouseUnlock",
+  "Version": "1.0.0.2",
+  "Author": "AntVenom",
+  "Description": "Lighting, live effects, DPI and profiles for Glorious mice, without Glorious Core. Needs the GloryMouseUnlock app.",
+  "Category": "GloryMouseUnlock",
+  "CategoryIcon": "imgs/category",
+  "Icon": "imgs/plugin",
+  "CodePath": "bin/plugin.js",
+  "SDKVersion": 2,
+  "Software": {
+    "MinimumVersion": "6.5"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Nodejs": {
+    "Version": "20"
+  },
+  "Actions": [
+    {
+      "UUID": "com.antvenom.o2mini.color",
+      "Name": "Mouse Color",
+      "Tooltip": "Sets the mouse's lighting colour, effect and brightness.",
+      "Icon": "imgs/action-color",
+      "PropertyInspectorPath": "ui/color.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/key-color",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.antvenom.o2mini.live",
+      "Name": "Mouse Live Effect",
+      "Tooltip": "Fire, candlelight, waterfall and more in any colour, streamed live. Press again to stop.",
+      "Icon": "imgs/action-live",
+      "PropertyInspectorPath": "ui/live.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/key-live",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.antvenom.o2mini.brightness",
+      "Name": "Mouse Brightness",
+      "Tooltip": "Sets, raises or lowers the mouse's lighting brightness. On a dial: turn to adjust, press for on/off.",
+      "Icon": "imgs/action-brightness",
+      "PropertyInspectorPath": "ui/brightness.html",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "SupportedInMultiActions": true,
+      "Encoder": {
+        "layout": "$B1",
+        "TriggerDescription": {
+          "Rotate": "Brightness",
+          "Push": "Lights on/off"
+        }
+      },
+      "States": [
+        {
+          "Image": "imgs/key-brightness",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.antvenom.o2mini.dpi",
+      "Name": "Mouse DPI",
+      "Tooltip": "Sets the mouse's DPI, or steps through its DPI stages. On a dial: turn to change stage.",
+      "Icon": "imgs/action-dpi",
+      "PropertyInspectorPath": "ui/dpi.html",
+      "Controllers": [
+        "Keypad",
+        "Encoder"
+      ],
+      "SupportedInMultiActions": true,
+      "Encoder": {
+        "layout": "$B1",
+        "TriggerDescription": {
+          "Rotate": "DPI stage",
+          "Push": "Set DPI / next stage"
+        }
+      },
+      "States": [
+        {
+          "Image": "imgs/key-dpi",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.antvenom.o2mini.profile",
+      "Name": "Mouse Profile",
+      "Tooltip": "Switches the mouse to onboard profile 1, 2 or 3.",
+      "Icon": "imgs/action-profile",
+      "PropertyInspectorPath": "ui/profile.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/key-profile",
+          "ShowTitle": false
+        }
+      ]
+    }
+  ]
+}

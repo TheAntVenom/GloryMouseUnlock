@@ -1,0 +1,22 @@
+﻿{
+  "name": "o2mini-streamdeck",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stream Deck plugin: colour, brightness, DPI and profile control for the Glorious Model O2 Mini (wired).",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "icons": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/make-icons.ps1",
+    "pack": "streamdeck pack com.antvenom.o2mini.sdPlugin --output dist --force"
+  },
+  "dependencies": {
+    "@elgato/streamdeck": "1.4.1"
+  },
+  "devDependencies": {
+    "@elgato/cli": "1.10.4",
+    "@types/node": "20.17.0",
+    "esbuild": "0.25.0",
+    "typescript": "5.6.3"
+  }
+}

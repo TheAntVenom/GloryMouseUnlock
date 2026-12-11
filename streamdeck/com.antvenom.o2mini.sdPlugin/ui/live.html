@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Mouse Live Effect</title>
+  <link rel="stylesheet" href="pi.css" />
+</head>
+<body>
+  <div class="row">
+    <label for="effect">Effect</label>
+    <select id="effect" data-key="effect" data-default="fire">
+      <option value="fire">Fire</option>
+      <option value="candle">Candlelight</option>
+      <option value="waterfall">Waterfall</option>
+      <option value="ocean">Ocean</option>
+      <option value="twinkle">Twinkle</option>
+      <option value="heartbeat">Heartbeat</option>
+    </select>
+  </div>
+  <div class="row">
+    <label for="color">Colour</label>
+    <input type="color" id="color" data-key="color" data-default="#ff5a00" />
+    <button class="dropper" id="capture" title="Capture the colour saved on the mouse">
+      <svg viewBox="0 0 24 24"><path d="M18.4 2.6a2.1 2.1 0 0 1 3 3l-3 3 1 1-1.4 1.4-6-6 1.4-1.4 1 1z"/><path d="M12.6 7.4 4.3 15.7 3 21l5.3-1.3 8.3-8.3"/></svg>
+    </button>
+  </div>
+  <div class="row">
+    <label for="brightness">Brightness</label>
+    <input type="range" id="brightness" data-key="brightness" data-default="100" min="0" max="100" step="1" data-unit="%" />
+    <output for="brightness"></output>
+  </div>
+  <div class="row">
+    <label for="speed">Speed</label>
+    <input type="range" id="speed" data-key="speed" data-default="50" min="0" max="100" step="5" data-unit="%" />
+    <output for="speed"></output>
+  </div>
+  <div class="row">
+    <label></label>
+    <label class="check"><input type="checkbox" id="live" data-key="live" data-default="true" /> Show changes on the mouse while editing</label>
+  </div>
+  <div class="hint">Press to start the effect; press again to stop it and go back to the saved lighting.
+    The effect is drawn by the plugin and streamed to the mouse's temporary memory, so nothing is saved on the mouse
+    and it causes no wear. It only runs while Stream Deck is running.</div>
+  <script src="pi.js"></script>
+  <script>
+    window.piChanged = function (s, key) {
+      if (key && key !== "live" && s.live) window.piSendToPlugin({ apply: true, settings: s });
+    };
+    document.getElementById("capture").addEventListener("click", function () {
+      var b = this; b.classList.add("busy"); setTimeout(function () { b.classList.remove("busy"); }, 600);
+      window.piSendToPlugin({ capture: true, settings: window.piGetSettings() });
+    });
+  </script>
+</body>
+</html>

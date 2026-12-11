@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Mouse DPI</title>
+  <link rel="stylesheet" href="pi.css" />
+</head>
+<body>
+  <div class="row">
+    <label for="mode">When pressed</label>
+    <select id="mode" data-key="mode" data-default="set">
+      <option value="set">Set DPI to…</option>
+      <option value="stage">Go to DPI stage…</option>
+      <option value="next">Next DPI stage</option>
+      <option value="prev">Previous DPI stage</option>
+    </select>
+  </div>
+  <div class="row" id="valueRow">
+    <label for="value">DPI</label>
+    <input type="number" id="value" data-key="value" data-default="800" min="100" max="26000" step="50" />
+  </div>
+  <div class="hint" id="valueHint">100–26000, in steps of 50. If one of the mouse's DPI stages already has this value, the
+    button selects it; otherwise it changes the current stage to this value.</div>
+  <div class="row" id="stageRow">
+    <label for="stage">Stage</label>
+    <select id="stage" data-key="stage" data-default="1">
+      <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+      <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+    </select>
+  </div>
+  <div class="hint">The button shows a green bar while it matches the mouse's current DPI.</div>
+  <script src="pi.js"></script>
+  <script>
+    window.piChanged = function (s) {
+      var set = s.mode === "set";
+      document.getElementById("valueRow").classList.toggle("hidden", !set);
+      document.getElementById("valueHint").classList.toggle("hidden", !set);
+      document.getElementById("stageRow").classList.toggle("hidden", s.mode !== "stage");
+    };
+  </script>
+</body>
+</html>

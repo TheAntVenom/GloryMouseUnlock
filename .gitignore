@@ -1,0 +1,19 @@
+# Glorious's own files (their firmware, updater and Glorious Core code) are kept locally for research only and
+# must never be committed.
+/firmware/
+/extracted/
+
+# personal settings and logs
+state.json
+state.json.tmp
+*.log
+
+# Python / build output
+.venv/
+__pycache__/
+build/
+release/
+*.spec
+
+# scratch
+tmp/

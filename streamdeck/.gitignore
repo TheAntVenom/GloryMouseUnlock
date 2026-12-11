@@ -1,0 +1,5 @@
+node_modules/
+dist/
+com.antvenom.o2mini.sdPlugin/bin/
+com.antvenom.o2mini.sdPlugin/logs/
+build/

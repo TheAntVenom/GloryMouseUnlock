@@ -1,0 +1,1373 @@
+"""GloryMouseUnlock command line: open control for Glorious mice. Tested on the Model O2 Mini (wired, USB
+320F:827A); the Model O2 and D2 (wired) are supported untested. See DEVICES.
+
+Protocol recovered from Glorious Core's own source; see PROTOCOL.md.
+
+The tool keeps the settings in state.json (next to this script); the first run imports them from Glorious
+Core's saved data. Every command sends the complete packet for what it changes, built from that state.
+'capture' / 'sync' refresh state.json from what's actually saved on the mouse.
+
+Safety: only the commands in ALLOWED_COMMANDS can ever be sent (see there). Nothing here can reach the
+mouse's bootloader or program flash.
+
+lighting
+  color ff0000 [--brightness 100]      solid colour
+  effect NAME [--colors ..] [--speed N] [--brightness N]
+  brightness N                          0-100, keeps the current effect
+  off
+
+DPI / performance
+  dpi 800                select the stage with 800 DPI, or set the current stage to 800
+  dpi-stage 3            select stage 3
+  dpi-next / dpi-prev    step through stages
+  dpi-stages 400 800 1600 3200      replace the stage list (1-6 stages)
+  polling 1000           125 / 250 / 500 / 1000 Hz
+  lod 1|2                lift-off distance
+  debounce N             button debounce
+  motion-sync on|off
+
+buttons  (left right middle back forward dpi)
+  bind back key:PageDown
+  bind forward key:ctrl+shift+F5
+  bind dpi dpi:cycle-up
+  bind back media:PlayPause
+  bind forward mouse:middle
+  bind dpi dpi-shift:400
+  bind back disabled
+  unbind back            restore the factory function
+  bindings               list current bindings
+
+live effects (streamed to the mouse's RAM only: nothing is saved, no wear)
+  live fire --color ff4400 [--speed N] [--brightness N] [--fps 30]   (Ctrl+C stops)
+       effects: fire candle waterfall ocean twinkle heartbeat
+  direct 0000ff          all LEDs to one colour, temporarily (until replug or a colour change)
+  led-test               light LEDs 1-7 one by one, then restore
+  calibrate [print|show|set|reset]   LED colour correction for live effects, e.g.
+       calibrate show ff0000 ff4000 --raw      calibrate set --gain 1 0.6 0.7 --gamma 2.2
+
+reading the mouse (read only)
+  capture                read the active profile's saved lighting into state.json
+  sync                   read lighting + DPI for all profiles into state.json
+  read lighting|performance|status
+
+other
+  profile 2              switch active onboard profile (1-3)
+  status                 print the saved settings
+  apply                  re-send everything for the profile
+  import-core            (re)import settings from Glorious Core
+  list                   show the mouse's HID interfaces
+  serve                  JSON-lines server on stdin/stdout (used by the Stream Deck plugin)
+
+--profile N picks which onboard profile a command edits (default: the active one).
+"""
+import argparse
+import colorsys
+import copy
+import json
+import os
+import math
+import random
+import sys
+import threading
+import time
+import traceback
+
+import hid
+
+APP_NAME = "GloryMouseUnlock"  # also the settings folder name (%APPDATA%\\GloryMouseUnlock): changing it orphans settings
+FROZEN = getattr(sys, "frozen", False)  # running as the packaged .exe
+HERE = os.path.dirname(sys.executable if FROZEN else os.path.abspath(__file__))
+
+
+def data_dir():
+    """Where settings and the log live, shared by the command line, the desktop app and the Stream Deck plugin.
+    The packaged .exe files use %APPDATA%\\<APP_NAME>, so every copy of them shares one set of settings; running
+    from source keeps them next to the script. O2MINI_HOME overrides both."""
+    d = os.environ.get("O2MINI_HOME")
+    if not d:
+        if not FROZEN:
+            return HERE
+        d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+DATA_DIR = data_dir()
+
+
+def register_install():
+    """The packaged app records where it's installed, so other interfaces (the Stream Deck plugin) can find
+    gmu.exe without being bundled with it. Written each time the packaged app runs; a moved app re-registers."""
+    if not FROZEN:
+        return
+    cli = os.path.join(HERE, "gmu.exe")
+    if not os.path.exists(cli):
+        return
+    path = os.path.join(DATA_DIR, "install.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            if json.load(f).get("cli") == cli:
+                return
+    except (OSError, ValueError):
+        pass
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"cli": cli, "folder": HERE}, f, indent=2)
+STATE_PATH = os.path.join(DATA_DIR, "state.json")
+LOG_PATH = os.path.join(DATA_DIR, "o2mini.log")
+CORE_DATASTORE = os.path.join(os.environ.get("APPDATA", ""), "Glorious Core", "datastore")
+
+WRITE_USAGE_PAGE, WRITE_USAGE = 0xFF01, 0x01
+REPORT_ID = 0x07
+REPORT_LEN = 64
+
+CMD_SET_PROFILE = 0x01
+CMD_SET_LIGHTING = 0x02
+CMD_SET_BINDINGS = 0x03
+CMD_SET_PERFORMANCE = 0x04
+
+# ---------------------------------------------------------------- lighting
+
+# name -> (HidEffectID, colour slot). Colours start at byte 16 + slot*3; 255 = no colours.
+EFFECTS = {
+    "off": (0, 255),
+    "glorious": (1, 255),
+    "seamless-breathing": (2, 255),
+    "breathing": (3, 0),
+    "solid": (4, 6),
+    "breathing-single": (5, 7),
+    "tail": (6, 255),
+    "rave": (7, 8),
+    "wave": (8, 255),
+}
+CORE_EFFECT_NAMES = {
+    "LEDOFF": "off", "GloriousMode": "glorious", "SeamlessBreathing": "seamless-breathing",
+    "Breathing": "breathing", "NormallyOn": "solid", "BreathingSingleColor": "breathing-single",
+    "Tail": "tail", "Rave": "rave", "Wave": "wave",
+}
+
+# ---------------------------------------------------------------- performance
+
+POLLING = {125: 1, 250: 2, 500: 3, 1000: 4}
+DPI_MIN, DPI_MAX, DPI_STEP = 100, 26000, 50
+MAX_STAGES = 6
+STAGE_COLORS = ["#FFA40D", "#26B4FF", "#FF2626", "#18B30A", "#BA01FF", "#00FFFF"]
+
+# ---------------------------------------------------------------- bindings
+
+BUTTONS = {"left": 0, "right": 1, "middle": 2, "back": 3, "forward": 4, "dpi": 5}
+SCROLL_SLOTS = {6: (1, 160), 7: (1, 161)}  # wheel up/down, always factory
+DEFAULT_BINDINGS = {
+    "left": "mouse:left", "right": "mouse:right", "middle": "mouse:middle",
+    "back": "mouse:back", "forward": "mouse:forward", "dpi": "dpi:cycle-up",
+}
+MOUSE_FUNCS = {
+    "left": 1, "right": 2, "middle": 3, "back": 4, "forward": 5,
+    "scroll-up": 160, "scroll-down": 161, "profile-up": 176, "profile-down": 177,
+}
+DPI_FUNCS = {"stage-up": 1, "stage-down": 2, "cycle-up": 3, "cycle-down": 4}
+MEDIA = {  # consumer-control usage IDs
+    "OpenMediaPlayer": 0x0183, "PlayPause": 0x00CD, "Stop": 0x00B7, "Mute": 0x00E2,
+    "VolumeUp": 0x00E9, "VolumeDown": 0x00EA, "NextTrack": 0x00B5, "PreviousTrack": 0x00B6,
+}
+MODIFIERS = {"ctrl": 1, "control": 1, "shift": 2, "alt": 4, "win": 8, "meta": 8, "gui": 8}
+# USB HID keyboard usage IDs, named like browser KeyboardEvent.code (Core uses the same names)
+KEYS = {f"Key{c}": 4 + i for i, c in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ")}
+KEYS.update({f"Digit{d}": 30 + (d - 1) % 10 for d in range(1, 11)} | {"Digit0": 39})
+KEYS.pop("Digit10", None)
+KEYS.update({f"F{n}": 57 + n for n in range(1, 13)})
+KEYS.update({f"F{n}": 0x68 + n - 13 for n in range(13, 25)})
+KEYS.update({f"Numpad{n}": 88 + n for n in range(1, 10)} | {"Numpad0": 98})
+KEYS.update({
+    "Enter": 40, "Escape": 41, "Backspace": 42, "Tab": 43, "Space": 44, "Minus": 45, "Equal": 46,
+    "BracketLeft": 47, "BracketRight": 48, "Backslash": 49, "Semicolon": 51, "Quote": 52,
+    "Backquote": 53, "Comma": 54, "Period": 55, "Slash": 56, "CapsLock": 57, "PrintScreen": 70,
+    "ScrollLock": 71, "Pause": 72, "Insert": 73, "Home": 74, "PageUp": 75, "Delete": 76, "End": 77,
+    "PageDown": 78, "ArrowRight": 79, "ArrowLeft": 80, "ArrowDown": 81, "ArrowUp": 82,
+    "NumLock": 83, "NumpadDivide": 84, "NumpadMultiply": 85, "NumpadSubtract": 86, "NumpadAdd": 87,
+    "NumpadEnter": 88, "NumpadDecimal": 99, "ContextMenu": 101,
+})
+KEY_ALIASES = {
+    "esc": "Escape", "return": "Enter", "del": "Delete", "ins": "Insert", "pgup": "PageUp",
+    "pgdn": "PageDown", "up": "ArrowUp", "down": "ArrowDown", "left": "ArrowLeft",
+    "right": "ArrowRight", "prtsc": "PrintScreen", "menu": "ContextMenu", "-": "Minus", "=": "Equal",
+}
+
+
+def key_code(name):
+    if len(name) == 1 and name.isalpha():
+        name = "Key" + name.upper()
+    elif len(name) == 1 and name.isdigit():
+        name = "Digit" + name
+    name = KEY_ALIASES.get(name.lower(), name)
+    for k, v in KEYS.items():
+        if k.lower() == name.lower():
+            return k, v
+    raise ValueError(f"unknown key {name!r}")
+
+
+def encode_binding(spec):
+    """binding spec string -> 4 device bytes"""
+    kind, _, arg = spec.partition(":")
+    kind = kind.lower()
+    if kind == "disabled":
+        return [0, 0, 0, 0]
+    if kind == "mouse":
+        return [1, MOUSE_FUNCS[arg.lower()], 0, 0]
+    if kind == "dpi":
+        return [0x66, DPI_FUNCS[arg.lower()], 0, 0]
+    if kind == "dpi-shift":
+        v = int(arg) // DPI_STEP
+        return [0x66, 5, v & 0xFF, v >> 8]
+    if kind == "key":
+        *mods, key = arg.split("+")
+        m = 0
+        for mod in mods:
+            m |= MODIFIERS[mod.lower()]
+        return [2, m, key_code(key)[1], 0]
+    if kind == "media":
+        name = next(k for k in MEDIA if k.lower() == arg.lower())
+        u = MEDIA[name]
+        return [3, u & 0xFF, u >> 8, 0]
+    if kind == "raw":
+        # A binding read back from the mouse that this tool doesn't name (e.g. a macro set by Glorious Core):
+        # kept byte for byte so re-sending the button table doesn't change it.
+        b = bytes.fromhex(arg)
+        if len(b) != 4:
+            raise ValueError("raw binding needs 4 bytes")
+        return list(b)
+    raise ValueError(f"unknown binding {spec!r}")
+
+
+def decode_binding(b):
+    """4 device bytes -> binding spec string (inverse of encode_binding)."""
+    t, a, c, d = b
+    if t == 0 and a == 0:
+        return "disabled"
+    if t == 1:
+        name = next((k for k, v in MOUSE_FUNCS.items() if v == a), None)
+        if name:
+            return "mouse:" + name
+    if t == 0x66:
+        if a == 5:
+            return f"dpi-shift:{(c | d << 8) * DPI_STEP}"
+        name = next((k for k, v in DPI_FUNCS.items() if v == a), None)
+        if name:
+            return "dpi:" + name
+    if t == 2:
+        key = next((k for k, v in KEYS.items() if v == c), None)
+        if key:
+            mods = [m for m, bit in (("ctrl", 1), ("shift", 2), ("alt", 4), ("win", 8)) if a & bit]
+            return "key:" + "+".join(mods + [key])
+    if t == 3:
+        u = a | c << 8
+        name = next((k for k, v in MEDIA.items() if v == u), None)
+        if name:
+            return "media:" + name
+    return "raw:" + bytes(b).hex()
+
+
+def normalize_binding(spec):
+    """Validate and canonicalise a spec; raises on anything unknown."""
+    encode_binding(spec)
+    kind, _, arg = spec.partition(":")
+    kind = kind.lower()
+    if kind == "key":
+        *mods, key = arg.split("+")
+        return "key:" + "+".join([m.lower() for m in mods] + [key_code(key)[0]])
+    if kind == "media":
+        return "media:" + next(k for k in MEDIA if k.lower() == arg.lower())
+    if kind in ("mouse", "dpi", "raw"):
+        return f"{kind}:{arg.lower()}"
+    return spec if kind != "disabled" else "disabled"
+
+
+# ---------------------------------------------------------------- state
+
+def default_profile():
+    return {
+        "lighting": {"effect": "solid", "colors": ["ff0000"], "speed": 50, "brightness": 100},
+        "performance": {
+            "stages": [{"dpi": d, "color": c} for d, c in zip([400, 800, 1600, 3200], STAGE_COLORS)],
+            "stage": 3, "polling": 1000, "lod": 1, "debounce": 2, "motion_sync": False,
+        },
+        "bindings": dict(DEFAULT_BINDINGS),
+    }
+
+
+def core_binding_to_spec(target):
+    t = target.get("bindingType")
+    if t == "Keystroke":
+        mod = target.get("modifier", "None")
+        prefix = "" if mod in (None, "None") else {"Ctrl": "ctrl", "Shift": "shift", "Alt": "alt", "Meta": "win"}[mod] + "+"
+        return f"key:{prefix}{target['keyIdentifier']}"
+    if t == "MouseFunction":
+        f = target.get("functionIdentifier")
+        mouse = {"LeftClick": "left", "RightClick": "right", "MiddleClick": "middle", "Forward": "forward",
+                 "Back": "back", "ScrollUp": "scroll-up", "ScrollDown": "scroll-down",
+                 "ProfileCycleUp": "profile-up", "ProfileCycleDown": "profile-down"}
+        dpi = {"DPIStageUp": "stage-up", "DPIStageDown": "stage-down", "DPICycleUp": "cycle-up", "DPICycleDown": "cycle-down"}
+        if f in mouse:
+            return "mouse:" + mouse[f]
+        if f in dpi:
+            return "dpi:" + dpi[f]
+        if f == "DPIShift":
+            return f"dpi-shift:{target.get('dpiShiftValue', 100)}"
+    if t == "Multimedia" and target.get("optionType") in MEDIA:
+        return "media:" + target["optionType"]
+    if t in ("Disable", "None"):
+        return "disabled"
+    return None
+
+
+def import_core():
+    """Build a state dict from Glorious Core's saved settings, or None if unavailable."""
+    try:
+        with open(os.path.join(CORE_DATASTORE, "Devices.json"), encoding="utf-8") as f:
+            devices = json.load(f)["deviceInstances"]
+        with open(os.path.join(CORE_DATASTORE, "DeviceProfiles.json"), encoding="utf-8") as f:
+            profiles = {p["id"]: p for p in json.load(f)["profiles"]}
+    except (OSError, KeyError, ValueError):
+        return None
+    dev = next((d for d in devices if d.get("productId") in {x["core_id"] for x in DEVICES}), None)
+    if dev is None:
+        return None
+    state = {"active_profile": 1, "profiles": {}}
+    skipped = []
+    for idx, pid in enumerate(dev["iterableProfileIds"][:3], start=1):
+        p, out = profiles.get(pid), default_profile()
+        if pid == dev.get("currentDeviceProfileId"):
+            state["active_profile"] = idx
+        if p is None:
+            state["profiles"][str(idx)] = out
+            continue
+        lr = p.get("presetLightingRecord") or {}
+        if lr:
+            out["lighting"] = {
+                "effect": CORE_EFFECT_NAMES.get(lr.get("effectIdentifier"), "solid"),
+                "colors": ["%02x%02x%02x" % tuple(c[:3]) for c in lr.get("colors", [])],
+                "speed": lr.get("speed", 50), "brightness": lr.get("brightness", 100),
+            }
+        mp = p.get("mousePerformanceRecord") or {}
+        if mp.get("DpiStage"):
+            out["performance"] = {
+                "stages": [{"dpi": s["value"], "color": s["color"]} for s in mp["DpiStage"]],
+                "stage": mp.get("dpiSelectIndex", 0) + 1, "polling": mp.get("pollingrate", 1000),
+                "lod": mp.get("LodValue", 1), "debounce": mp.get("DebounceValue", 2),
+                "motion_sync": bool(mp.get("MotionSyncFlag")),
+            }
+        layer = (p.get("layers") or {}).get(str(p.get("activeLayerIndex", 0))) or {}
+        for bk in ((layer.get("keybindingData") or {}).get("boundKeys") or []):
+            button = {"LeftButton": "left", "RightButton": "right", "MiddleButton": "middle",
+                      "BackButton": "back", "ForwardButton": "forward", "DPICycleButton": "dpi"}.get(bk["componentIdentifier"])
+            spec = core_binding_to_spec(bk.get("target", {}))
+            if button and spec:
+                out["bindings"][button] = normalize_binding(spec)
+            elif button:
+                skipped.append(f"profile {idx} {button}: {bk.get('target', {}).get('bindingType')}")
+        state["profiles"][str(idx)] = out
+    if skipped:
+        print("not imported (unsupported in this tool yet, left at factory):", *skipped, sep="\n  ")
+    return state
+
+
+def load_state():
+    if os.path.exists(STATE_PATH):
+        with open(STATE_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    state = import_core()
+    if state:
+        print("first run: imported settings from Glorious Core")
+    else:
+        state = {"active_profile": 1, "profiles": {str(i): default_profile() for i in (1, 2, 3)}}
+    state["needs_sync"] = True  # nothing read from the mouse yet; the app / plugin syncs on start
+    save_state(state)
+    return state
+
+
+def save_state(state):
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
+    os.replace(tmp, STATE_PATH)
+
+
+# ---------------------------------------------------------------- packets
+
+def ui_to_hw(value):
+    """Core's 0-100 slider -> device scale 0-20, the same way Core does it."""
+    if value == 0:
+        return 0
+    return int(value * 20 / 100) if value > 4 else 1
+
+
+def new_report(cmd, profile):
+    buf = bytearray(REPORT_LEN)
+    buf[0], buf[1], buf[2] = REPORT_ID, cmd, profile
+    return buf
+
+
+def lighting_report(profile, light):
+    hid_id, slot = EFFECTS[light["effect"]]
+    colors = [bytes.fromhex(c) for c in light["colors"]]
+    buf = new_report(CMD_SET_LIGHTING, profile)
+    buf[3] = hid_id
+    buf[4] = ui_to_hw(light["speed"])
+    buf[5] = ui_to_hw(light["brightness"])
+    if light["effect"] == "breathing":
+        buf[6] = max(len(colors) - 1, 0)
+    if slot != 255:
+        off = 16 + slot * 3
+        for c in colors:
+            if off + 3 > REPORT_LEN:
+                break
+            buf[off:off + 3] = c
+            off += 3
+    return buf
+
+
+def performance_report(profile, perf):
+    buf = new_report(CMD_SET_PERFORMANCE, profile)
+    buf[3] = perf["stage"]
+    buf[4] = len(perf["stages"])
+    buf[5] = perf["lod"]
+    buf[6] = perf["debounce"]
+    buf[7] = POLLING[perf["polling"]]
+    buf[8] = 1 if perf["motion_sync"] else 0
+    for i, s in enumerate(perf["stages"]):
+        off = 16 + 8 * i
+        v = round(s["dpi"] / DPI_STEP)
+        buf[off], buf[off + 1] = v >> 8, v & 0xFF
+        buf[off + 2:off + 5] = bytes.fromhex(s["color"].lstrip("#"))
+    return buf
+
+
+def bindings_report(profile, bindings):
+    buf = new_report(CMD_SET_BINDINGS, profile)
+    for name, slot in BUTTONS.items():
+        buf[8 + slot * 4: 12 + slot * 4] = bytes(encode_binding(bindings.get(name, DEFAULT_BINDINGS[name])))
+    for slot, (a, b) in SCROLL_SLOTS.items():
+        buf[8 + slot * 4], buf[9 + slot * 4] = a, b
+    return buf
+
+
+def direct_all_report(rgb):
+    buf = new_report(CMD_DIRECT_ALL, 0)
+    buf[3:6] = rgb
+    return buf
+
+
+def direct_leds_report(colors):
+    """colors: LED_COUNT (r, g, b) tuples for LEDs 1..7."""
+    buf = new_report(CMD_DIRECT_LEDS, 0)
+    for i, (r, g, b) in enumerate(colors[:LED_COUNT], start=1):
+        off = 8 + 3 * i
+        buf[off:off + 3] = bytes(max(0, min(255, round(v))) for v in (r, g, b))
+    return buf
+
+
+def parse_lighting(block):
+    """A saved lighting block (07 82 reply) -> the same shape as state.json's lighting."""
+    names = {v[0]: k for k, v in EFFECTS.items()}
+    effect = names.get(block[3], "solid")
+    slot = EFFECTS[effect][1]
+    count = {"breathing": block[6] + 1, "rave": 2}.get(effect, 1)
+    colors = []
+    if slot != 255:
+        for i in range(count):
+            off = 16 + (slot + i) * 3
+            colors.append(block[off:off + 3].hex())
+    return {"effect": effect, "colors": colors or ["ffffff"], "speed": block[4] * 5, "brightness": block[5] * 5}
+
+
+def parse_performance(block, old):
+    count = max(1, min(MAX_STAGES, block[4]))
+    stages = []
+    for i in range(count):
+        off = 16 + 8 * i
+        stages.append({"dpi": ((block[off] << 8) | block[off + 1]) * DPI_STEP,
+                       "color": "#" + block[off + 2:off + 5].hex().upper()})
+    polling = {v: k for k, v in POLLING.items()}.get(block[7], old.get("polling", 1000))
+    return {"stages": stages, "stage": max(1, min(count, block[3])), "polling": polling,
+            "lod": block[5], "debounce": block[6], "motion_sync": bool(block[8])}
+
+
+# ---------------------------------------------------------------- live effects
+# Rendered on the PC and streamed with the RAM-only direct command (07 07): nothing is stored on the mouse,
+# so running an effect all day causes no wear. The mouse's own brightness setting doesn't apply in direct
+# mode (the firmware skips its effect renderer), so brightness is applied here.
+
+LIVE_EFFECTS = ("fire", "candle", "waterfall", "ocean", "twinkle", "heartbeat")
+
+
+class Noise:
+    """Smooth 1-D value noise, one independent track per LED."""
+
+    def __init__(self, seed):
+        self.rng = random.Random(seed)
+        self.points = {}
+
+    def __call__(self, track, x):
+        i = math.floor(x)
+        f = x - i
+        f = f * f * (3 - 2 * f)
+        a = self._pt(track, i)
+        b = self._pt(track, i + 1)
+        return a + (b - a) * f
+
+    def _pt(self, track, i):
+        key = (track, i)
+        if key not in self.points:
+            if len(self.points) > 4000:
+                self.points.clear()
+            self.points[key] = self.rng.random()
+        return self.points[key]
+
+
+def mix(c1, c2, t):
+    return tuple(a + (b - a) * t for a, b in zip(c1, c2))
+
+
+def scale(c, k):
+    return tuple(max(0, min(255, round(v * k))) for v in c)
+
+
+def to_hsv(c):
+    return colorsys.rgb_to_hsv(*(v / 255 for v in c))
+
+
+def from_hsv(h, s, v):
+    return tuple(max(0, min(255, round(x * 255))) for x in colorsys.hsv_to_rgb(h % 1.0, s, max(0.0, min(1.0, v))))
+
+
+def toward_warm(h, amount):
+    """Nudge a red/orange/yellow hue toward yellow (fire, candle). Other hues are left alone so a blue or green
+    flame stays blue or green."""
+    if h < 1 / 6:
+        return h + min(amount, 1 / 6 - h)
+    if h > 0.9:
+        return h + amount
+    return h
+
+
+# ---- colour correction ---------------------------------------------------------------------------------
+# The mouse's LEDs don't show RGB values the way a monitor does: their green and blue are relatively strong,
+# so bright reds drift toward pink/white. Live effects pass through this correction (per-channel gain, then a
+# gamma curve) before they're sent. It lives in state.json ("calibration") and only affects what this tool
+# draws; the mouse's built-in effects use its own colour handling.
+
+DEFAULT_CALIBRATION = {"gain": [1.0, 1.0, 1.0], "gamma": 1.0}
+
+
+def correct(c, cal):
+    g = cal.get("gamma", 1.0)
+    gains = cal.get("gain", [1.0, 1.0, 1.0])
+    return tuple(max(0, min(255, round(255 * ((v / 255) ** g) * k))) for v, k in zip(c, gains))
+
+
+class LiveEffect:
+    """Effects keep the chosen hue: bright moments are brighter versions of the same colour (fire and candle
+    only lean slightly toward yellow at their peaks), never blends toward white."""
+
+    def __init__(self, name, color, speed, brightness, calibration=None):
+        self.name, self.speed, self.brightness = name, speed, brightness
+        self.base = tuple(bytes.fromhex(color))
+        self.h, self.s, self.v = to_hsv(self.base)
+        self.rate = 0.25 + speed / 50  # 0.25x .. 2.25x
+        self.noise = Noise(name)
+        self.sparks = [0.0] * LED_COUNT
+        self.calibration = calibration or DEFAULT_CALIBRATION
+
+    def frame(self, t):
+        f = getattr(self, "_" + self.name)
+        k = self.brightness / 100
+        return [correct(scale(c, k), self.calibration) for c in f(t * self.rate)]
+
+    def lit(self, level, hue_shift=0.0, sat=1.0):
+        """The base colour at `level` (0-1) of its own brightness, optionally warmed / desaturated a little."""
+        return from_hsv(self.h + hue_shift, self.s * sat, self.v * level)
+
+    def _fire(self, t):
+        out = []
+        for i in range(LED_COUNT):
+            n = self.noise(i, t * 3.2) * 0.7 + self.noise(i + 50, t * 9) * 0.3
+            out.append(self.lit(0.22 + 0.78 * n ** 1.3, hue_shift=toward_warm(self.h, 0.045 * n ** 2) - self.h))
+        return out
+
+    def _candle(self, t):
+        slow = self.noise(100, t * 1.1)
+        fast = self.noise(101, t * 7)
+        gust = max(0.0, self.noise(102, t * 0.35) - 0.72) * 2.4  # occasional dips
+        level = max(0.15, 0.62 + 0.25 * slow + 0.13 * fast - gust)
+        shift = toward_warm(self.h, 0.02 * fast) - self.h
+        return [self.lit(level * (0.93 + 0.07 * self.noise(i, t * 2)), hue_shift=shift) for i in range(LED_COUNT)]
+
+    def _waterfall(self, t):
+        out = []
+        for i in range(LED_COUNT):
+            phase = i / LED_COUNT - t * 0.7
+            v = 0.5 + 0.5 * math.sin(2 * math.pi * phase * 1.3)
+            self.sparks[i] *= 0.82
+            if random.random() < 0.012 * self.rate:
+                self.sparks[i] = 1.0  # set after the decay so a spark's first frame is full brightness
+            level = 0.15 + 0.6 * v ** 2
+            out.append(self.lit(level + (1 - level) * self.sparks[i]))  # sparkle = full brightness, same hue
+        return out
+
+    def _ocean(self, t):
+        out = []
+        for i in range(LED_COUNT):
+            w = 0.5 + 0.25 * math.sin(t * 1.3 + i * 0.9) + 0.25 * math.sin(t * 0.7 - i * 0.5)
+            out.append(self.lit(0.3 + 0.7 * w ** 1.5, sat=1.0 - 0.15 * w ** 3))  # crests a touch paler, like foam
+        return out
+
+    def _twinkle(self, t):
+        out = []
+        for i in range(LED_COUNT):
+            self.sparks[i] *= 0.9
+            if random.random() < 0.02 * self.rate:
+                self.sparks[i] = 1.0
+            out.append(self.lit(0.15 + 0.85 * self.sparks[i]))
+        return out
+
+    def _heartbeat(self, t):
+        p = t % 1.2
+        beat = math.exp(-((p - 0.1) / 0.05) ** 2) + 0.6 * math.exp(-((p - 0.33) / 0.06) ** 2)
+        return [self.lit(0.12 + 0.88 * min(1.0, beat))] * LED_COUNT
+
+
+class LiveEngine:
+    """Background thread that streams an effect to the mouse."""
+
+    def __init__(self, mouse, fps=30, watch=False):
+        self.mouse, self.fps, self.watch = mouse, fps, watch
+        self.effect = None
+        self.thread = None
+        self.stop_event = threading.Event()
+
+    @property
+    def running(self):
+        return self.thread is not None and self.thread.is_alive()
+
+    def start(self, effect):
+        self.stop(restore=False)
+        self.effect = effect
+        self.stop_event.clear()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def stop(self, restore=True):
+        was = self.running
+        if was:
+            self.stop_event.set()
+            self.thread.join(timeout=2)
+        self.thread = None
+        self.effect = None
+        if was and restore:
+            restore_saved_lighting(self.mouse)
+        return was
+
+    def _taken_over(self):
+        """True if another copy of the tool (e.g. the command line) took over the lighting: it clears or changes
+        "live" in state.json, and this engine then steps aside instead of painting over it."""
+        try:
+            m = os.path.getmtime(STATE_PATH)
+            if m == self._mtime:
+                return False
+            self._mtime = m
+            with open(STATE_PATH, encoding="utf-8") as f:
+                live = json.load(f).get("live")
+        except (OSError, ValueError):
+            return False
+        e = self.effect
+        return (not live or live.get("owner", OWNER) != OWNER
+                or live.get("name") != e.name or live.get("color") != bytes(e.base).hex())
+
+    def _run(self):
+        t0 = time.perf_counter()
+        period = 1 / self.fps
+        nxt = t0
+        self._mtime = None
+        checked = t0
+        while not self.stop_event.is_set():
+            if self.watch and time.perf_counter() - checked > 0.5:
+                checked = time.perf_counter()
+                if self._taken_over():
+                    break
+            frame = self.effect.frame(time.perf_counter() - t0)
+            if not self.mouse.send_raw(direct_leds_report(frame)):
+                self.stop_event.wait(1.0)  # unplugged: try again in a second
+                nxt = time.perf_counter()
+                continue
+            nxt += period
+            delay = nxt - time.perf_counter()
+            if delay < -0.25:  # fell far behind (system sleep etc.): resync instead of bursting
+                nxt = time.perf_counter()
+            self.stop_event.wait(max(0.0, delay))
+
+
+def restore_saved_lighting(mouse):
+    """Put the mouse back on its saved lighting after direct mode. There is no non-writing way to leave direct
+    mode, so this re-sends the saved lighting block as it is: one settings-EEPROM write, same as a colour change."""
+    status = mouse.read(CMD_READ_STATUS)
+    profile = status[2] if status[2] in (1, 2, 3) else 1
+    block = mouse.read(CMD_READ_LIGHTING, profile)
+    if block[3] > 8 or not 0 < block[4] <= 20 or block[5] > 20:
+        raise SystemExit(f"saved lighting looks wrong, not re-sending it: {block[:8].hex(' ')}")
+    buf = new_report(CMD_SET_LIGHTING, profile)
+    buf[3:46] = block[3:46]
+    mouse.send(buf, delay=0.03)
+
+
+# ---------------------------------------------------------------- device
+
+# Safety: the ONLY commands this tool will ever send, per mouse. Everything else is refused before it reaches USB.
+#   01-04  the settings commands Glorious Core itself sends to these mice (profile, lighting, buttons,
+#          performance); they store settings in the mouse's settings EEPROM, never in its program flash
+#   07, 23 direct LED colours: RAM only, nothing stored anywhere          } found by disassembling the O2 Mini's
+#   81-84  read saved settings back: read only                            } firmware; only enabled where checked
+# Never allowed on any mouse: 30 (reboots into the firmware-update bootloader), 26 (writes the MCU's program
+# flash), 25 / 88 (write sensor registers), and anything not decoded.
+CORE_COMMANDS = {0x01, 0x02, 0x03, 0x04}
+DIRECT_COMMANDS = {0x07, 0x23}
+READ_COMMANDS = {0x81, 0x82, 0x83, 0x84}
+
+# Supported mice. All three use the same handler in Glorious Core (MouseV2WiredDeviceHandler), so the settings
+# commands are identical. Live effects and reading settings back depend on firmware details checked only on the
+# O2 Mini, so they stay off for the others until their firmware is checked the same way.
+DEVICES = [
+    {"key": "o2-mini-wired", "core_id": "ModelO2MiniWired", "name": "Model O2 Mini (wired)", "vid": 0x320F, "pid": 0x827A,
+     "tested": True, "direct": True, "readback": True, "dpi_max": 26000},
+    {"key": "o2-wired", "core_id": "ModelO2Wired", "name": "Model O2 (wired)", "vid": 0x320F, "pid": 0x823A,
+     "tested": False, "direct": False, "readback": False, "dpi_max": 26000},
+    {"key": "d2-wired", "core_id": "ModelD2Wired", "name": "Model D2 (wired)", "vid": 0x320F, "pid": 0x825A,
+     "tested": False, "direct": False, "readback": False, "dpi_max": 19000},
+]
+
+
+def allowed_commands(device):
+    cmds = set(CORE_COMMANDS)
+    if device.get("direct"):
+        cmds |= DIRECT_COMMANDS
+    if device.get("readback"):
+        cmds |= READ_COMMANDS
+    return cmds
+
+
+CMD_DIRECT_LEDS = 0x07
+CMD_DIRECT_ALL = 0x23
+CMD_READ_STATUS = 0x81
+CMD_READ_LIGHTING = 0x82
+CMD_READ_PERFORMANCE = 0x84
+CMD_READ_BINDINGS = 0x83
+READ_LEN = 520  # feature report 7 is 520 bytes when read back
+LED_COUNT = 7   # direct mode addresses LEDs 1-7
+
+
+def check_packet(buf, device=DEVICES[0]):
+    if len(buf) != REPORT_LEN or buf[0] != REPORT_ID:
+        raise SystemExit(f"refusing malformed packet: {bytes(buf[:4]).hex(' ')}")
+    if buf[1] not in allowed_commands(device):
+        raise SystemExit(f"refusing command {buf[1]:#04x}: not on the safe list for the {device['name']}")
+
+
+def find_devices():
+    """(device, hid path) for every supported mouse plugged in, tested models first."""
+    found = []
+    for dev in DEVICES:
+        for d in hid.enumerate(dev["vid"], dev["pid"]):
+            if d["usage_page"] == WRITE_USAGE_PAGE and d["usage"] == WRITE_USAGE:
+                found.append((dev, d["path"]))
+    return found
+
+
+class Mouse:
+    """Opens the first supported mouse on first use and reopens it once if a send fails (e.g. after a replug).
+    Every packet passes check_packet() for that model first, so nothing off its safe list can be sent."""
+
+    def __init__(self):
+        self.dev = None
+        self.device = None  # entry from DEVICES, known once opened
+        self.verbose = True
+        self.lock = threading.RLock()  # the live-effect thread and commands share the device
+
+    def ensure_open(self):
+        with self.lock:
+            if self.dev is None:
+                self._open()
+        return self.device
+
+    def _check(self, buf):
+        # Before the mouse is known, only the commands every supported model shares are allowed.
+        check_packet(buf, self.device or {"name": "mouse"})
+
+    def send_raw(self, buf):
+        """One packet, no logging or pacing; returns False instead of raising if the mouse is gone."""
+        with self.lock:
+            try:
+                if self.dev is None:
+                    self._open()
+            except (OSError, ValueError, SystemExit):
+                return False
+            self._check(buf)  # a refused packet raises; it never counts as "mouse gone"
+            try:
+                if self.dev.send_feature_report(bytes(buf)) >= 0:
+                    return True
+            except (OSError, ValueError):
+                pass
+            self.close()
+            return False
+
+    def read(self, cmd, arg=0):
+        """Ask the mouse for a saved block (07 8x arg) and return the 520-byte reply."""
+        buf = new_report(cmd, arg)
+        with self.lock:
+            self.send(buf, delay=0.03)
+            try:
+                data = bytes(self.dev.get_feature_report(REPORT_ID, READ_LEN))
+            except (OSError, ValueError) as e:
+                self.close()
+                raise SystemExit(f"read failed: {e}")
+        if len(data) < 3 or data[1] != cmd:
+            raise SystemExit(f"unexpected reply to {cmd:#04x}: {data[:8].hex(' ')}")
+        return data
+
+    def _open(self):
+        found = find_devices()
+        if not found:
+            names = ", ".join(d["name"] for d in DEVICES)
+            raise SystemExit(f"no supported mouse found ({names}). Is it plugged in by cable?")
+        device, path = found[0]
+        dev = hid.device()
+        dev.open_path(path)
+        self.dev, self.device = dev, device
+
+    def send(self, buf, delay=0.05):
+        if self.verbose:
+            print("->", bytes(buf).hex(" "))
+        with self.lock:
+            for attempt in (1, 2):
+                if self.dev is None:
+                    self._open()
+                self._check(buf)
+                try:
+                    if self.dev.send_feature_report(bytes(buf)) >= 0:
+                        break
+                    err = self.dev.error()
+                except (OSError, ValueError) as e:
+                    err = str(e)
+                self.close()
+                if attempt == 2:
+                    raise SystemExit(f"send failed: {err}")
+            time.sleep(delay)  # Core waits 30-150 ms between packets; the EEPROM needs ~5 ms per write
+
+    def close(self):
+        with self.lock:
+            if self.dev is not None:
+                try:
+                    self.dev.close()
+                finally:
+                    self.dev = None
+
+
+# ---------------------------------------------------------------- commands
+
+def hex_color(c):
+    c = c.lstrip("#").lower()
+    bytes.fromhex(c)
+    if len(c) != 6:
+        raise argparse.ArgumentTypeError(f"bad colour {c!r}, expected RRGGBB")
+    return c
+
+
+def pct(v):
+    v = int(v)
+    if not 0 <= v <= 100:
+        raise argparse.ArgumentTypeError("must be 0-100")
+    return v
+
+
+def dpi_value(v):
+    v = int(v)
+    if not DPI_MIN <= v <= DPI_MAX:
+        raise argparse.ArgumentTypeError(f"DPI must be {DPI_MIN}-{DPI_MAX}")
+    return round(v / DPI_STEP) * DPI_STEP
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--profile", type=int, choices=(1, 2, 3), help="onboard profile to edit (default: active)")
+    ap.add_argument("-q", "--quiet", action="store_true", help="don't print packets")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser
+
+    s("list"); s("status"); s("apply"); s("import-core"); s("off"); s("bindings")
+    s("dpi-next"); s("dpi-prev")
+    p = s("color"); p.add_argument("rgb", type=hex_color); p.add_argument("--brightness", type=pct)
+    p = s("effect"); p.add_argument("name", choices=EFFECTS)
+    p.add_argument("--colors", nargs="*", type=hex_color); p.add_argument("--speed", type=pct); p.add_argument("--brightness", type=pct)
+    p = s("brightness"); p.add_argument("value", type=pct)
+    p = s("profile"); p.add_argument("index", type=int, choices=(1, 2, 3))
+    p = s("dpi"); p.add_argument("value", type=dpi_value)
+    p = s("dpi-stage"); p.add_argument("index", type=int, choices=range(1, MAX_STAGES + 1))
+    p = s("dpi-stages"); p.add_argument("values", type=dpi_value, nargs="+")
+    p = s("polling"); p.add_argument("hz", type=int, choices=sorted(POLLING))
+    p = s("lod"); p.add_argument("value", type=int, choices=(1, 2))
+    p = s("debounce"); p.add_argument("value", type=int, choices=range(0, 21), metavar="0-20")
+    p = s("motion-sync"); p.add_argument("value", choices=("on", "off"))
+    s("capture"); s("sync"); s("live-stop")
+    p = s("read"); p.add_argument("what", choices=("lighting", "performance", "status"))
+    p = s("direct"); p.add_argument("rgb", type=hex_color)
+    p = s("live"); p.add_argument("name", choices=LIVE_EFFECTS); p.add_argument("--color", type=hex_color, default="ff5a00")
+    p.add_argument("--speed", type=pct, default=50); p.add_argument("--brightness", type=pct, default=100)
+    p.add_argument("--fps", type=int, default=30, choices=range(5, 61), metavar="5-60")
+    p.add_argument("--seconds", type=float, help="command line only: stop after this long")
+    p = s("led-test"); p.add_argument("--seconds", type=float, default=1.5)
+    p = s("calibrate", help="LED colour correction for live effects")
+    p.add_argument("action", nargs="?", default="print", choices=("print", "show", "set", "reset"))
+    p.add_argument("colors", nargs="*", type=hex_color, help="for 'show': colours to show one at a time")
+    p.add_argument("--gain", nargs=3, type=float, metavar=("R", "G", "B"), help="for 'set': per-channel gain 0-1")
+    p.add_argument("--gamma", type=float, help="for 'set': gamma curve (1 = none, 2.2 = typical)")
+    p.add_argument("--hold", type=float, default=4.0, help="for 'show': seconds per colour")
+    p.add_argument("--loops", type=int, default=2, help="for 'show': times through the list")
+    p.add_argument("--raw", action="store_true", help="for 'show': skip the correction")
+    p = s("bind"); p.add_argument("button", choices=BUTTONS); p.add_argument("action")
+    p.add_argument("--force", action="store_true", help="allow changing the left button")
+    p = s("unbind"); p.add_argument("button", choices=BUTTONS)
+    return ap
+
+
+def parse_bindings(block, old):
+    """Saved button table (07 83 reply) -> bindings dict; buttons whose bytes look wrong keep their old value."""
+    out = dict(old)
+    for name, slot in BUTTONS.items():
+        b = block[8 + slot * 4: 12 + slot * 4]
+        if b[0] in (0, 1, 2, 3, 4, 0x66) or 0x1F <= b[0] <= 0x40:
+            out[name] = decode_binding(b)
+    return out
+
+
+def sync_from_mouse(state, mouse, full=True, profile=None):
+    """Read what's saved on the mouse into state.json (read only). full=False reads just one profile's lighting.
+    Returns the profile that was read (the active one unless `profile` is given)."""
+    if not mouse.device.get("readback"):
+        raise SystemExit(f"reading settings back isn't enabled for the {mouse.device['name']} (untested)")
+    status = mouse.read(CMD_READ_STATUS)
+    if status[2] in (1, 2, 3):
+        state["active_profile"] = status[2]
+    profiles = (1, 2, 3) if full else (profile or state["active_profile"],)
+    for p in profiles:
+        prof = state["profiles"][str(p)]
+        lb = mouse.read(CMD_READ_LIGHTING, p)
+        if lb[3] <= 8:
+            prof["lighting"] = parse_lighting(lb)
+        if full:
+            pb = mouse.read(CMD_READ_PERFORMANCE, p)
+            if 1 <= pb[4] <= MAX_STAGES and pb[7] in POLLING.values():
+                prof["performance"] = parse_performance(pb, prof["performance"])
+            bb = mouse.read(CMD_READ_BINDINGS, p)
+            prof["bindings"] = parse_bindings(bb, prof["bindings"])
+    state.pop("needs_sync", None)
+    save_state(state)
+    return profiles[0]
+
+
+LIGHTING_COMMANDS = {"color", "effect", "off", "apply", "profile", "direct", "led-test"}
+
+
+NEEDS_DIRECT = {"direct", "live", "led-test"}
+NEEDS_READBACK = {"read", "capture", "sync"}
+
+
+def require(mouse, feature, what):
+    dev = mouse.ensure_open()
+    if not dev.get(feature):
+        raise SystemExit(f"{what} isn't enabled for the {dev['name']} yet: it's only been checked on the "
+                         "Model O2 Mini. Settings, DPI and buttons work.")
+
+
+def run_mouse_reads(a, state, mouse, engine):
+    """Commands that read from the mouse or drive direct / live mode. Returns (handled, result)."""
+    if a.cmd in NEEDS_DIRECT or (a.cmd == "calibrate" and a.action == "show"):
+        require(mouse, "direct", "Live lighting")
+        require(mouse, "readback", "Live lighting")  # stopping an effect reads the saved lighting back
+    if a.cmd in NEEDS_READBACK:
+        require(mouse, "readback", "Reading settings from the mouse")
+    takes_lighting = a.cmd in LIGHTING_COMMANDS or a.cmd == "live" or (a.cmd == "calibrate" and a.action == "show")
+    ours = engine is not None and engine.running and (state.get("live") or {}).get("owner") == OWNER
+    if takes_lighting and state.get("live") and not ours:
+        # A live effect is running in another copy (the Stream Deck plugin, the desktop app or the command line):
+        # tell it to step aside, and give it a moment to notice before we draw.
+        set_live(state, None)
+        time.sleep(0.8)
+    if a.cmd == "read":
+        cmd = {"lighting": CMD_READ_LIGHTING, "performance": CMD_READ_PERFORMANCE, "status": CMD_READ_STATUS}[a.what]
+        block = mouse.read(cmd, a.profile or state["active_profile"])
+        print(block[:72].hex(" "))
+        if a.what == "lighting":
+            print(json.dumps(parse_lighting(block)))
+        return True, {"raw": block[:72].hex()}
+
+    if a.cmd in ("capture", "sync"):
+        p = sync_from_mouse(state, mouse, full=a.cmd == "sync", profile=a.profile)
+        result = {"profile": p, "lighting": state["profiles"][str(p)]["lighting"]}
+        print(json.dumps(result))
+        return True, result
+
+    if a.cmd == "direct":
+        if engine:
+            engine.stop(restore=False)
+            set_live(state, None)
+        mouse.send(direct_all_report(bytes.fromhex(a.rgb)), delay=0.01)
+        return True, None
+
+    if a.cmd == "led-test":
+        # Lights LEDs 1-7 one at a time in direct mode, so you can see where each one is.
+        if engine:
+            engine.stop(restore=False)
+            set_live(state, None)
+        for i in range(LED_COUNT):
+            frame = [(0, 0, 0)] * LED_COUNT
+            frame[i] = (255, 255, 255)
+            print(f"LED {i + 1}")
+            mouse.send(direct_leds_report(frame), delay=a.seconds)
+        restore_saved_lighting(mouse)
+        return True, None
+
+    if a.cmd == "calibrate":
+        cal = dict(DEFAULT_CALIBRATION, **(state.get("calibration") or {}))
+        if a.action == "reset":
+            cal = dict(DEFAULT_CALIBRATION)
+        if a.action == "set":
+            if a.gain:
+                if not all(0 < g <= 1 for g in a.gain):
+                    raise SystemExit("gains must be between 0 and 1")
+                cal["gain"] = list(a.gain)
+            if a.gamma:
+                if not 0.5 <= a.gamma <= 3.5:
+                    raise SystemExit("gamma must be 0.5-3.5")
+                cal["gamma"] = a.gamma
+        if a.action in ("set", "reset"):
+            state["calibration"] = cal
+            save_state(state)
+            if engine and engine.running:
+                engine.effect.calibration = cal
+        if a.action == "show":
+            # Shows each colour in temporary (RAM-only) direct mode, then puts the saved lighting back.
+            if not a.colors:
+                raise SystemExit("give the colours to show, e.g. calibrate show ff0000 ff4000")
+            if engine:
+                engine.stop(restore=False)
+                set_live(state, None)
+            for loop in range(a.loops):
+                for n, c in enumerate(a.colors, 1):
+                    rgb = bytes.fromhex(c)
+                    shown = rgb if a.raw else bytes(correct(rgb, cal))
+                    print(f"{n}: {c} (sent {shown.hex()})")
+                    mouse.send(direct_all_report(shown), delay=a.hold)
+            restore_saved_lighting(mouse)
+        print(json.dumps(cal))
+        return True, cal
+
+    if a.cmd == "live":
+        eff = LiveEffect(a.name, a.color, a.speed, a.brightness, state.get("calibration"))
+        if engine is None:  # command line: run in the foreground
+            engine = LiveEngine(mouse, a.fps)
+            engine.start(eff)
+            print(f"live {a.name} running; Ctrl+C to stop")
+            try:
+                end = time.time() + a.seconds if a.seconds else None
+                while end is None or time.time() < end:
+                    time.sleep(0.2)
+            except KeyboardInterrupt:
+                pass
+            engine.stop(restore=True)
+            return True, None
+        engine.fps = a.fps
+        set_live(state, {"name": a.name, "color": a.color, "speed": a.speed, "brightness": a.brightness, "fps": a.fps,
+                         "owner": OWNER})
+        engine.start(eff)  # after set_live, so its takeover check sees its own entry
+        return True, None
+
+    if a.cmd == "live-stop":
+        if engine:
+            engine.stop(restore=True)
+        set_live(state, None)
+        return True, None
+
+    if a.cmd == "brightness" and engine and engine.running:
+        # While a live effect runs, the brightness control dims the effect itself (nothing is stored).
+        engine.effect.brightness = a.value
+        live = dict(state.get("live") or {})
+        live["brightness"] = a.value
+        set_live(state, live)
+        return True, None
+
+    if engine and engine.running and a.cmd in LIGHTING_COMMANDS:
+        engine.stop(restore=False)  # the new lighting replaces the effect
+        set_live(state, None)
+    return False, None
+
+
+OWNER = str(os.getpid())  # tags the live effect this copy is streaming, so other copies know to step aside
+
+
+def set_live(state, live):
+    state["live"] = live
+    save_state(state)
+
+
+def run(a, mouse=None, engine=None):
+    if a.cmd == "list":
+        any_found = False
+        for dev in DEVICES:
+            for d in hid.enumerate(dev["vid"], dev["pid"]):
+                any_found = True
+                status = "tested" if dev["tested"] else "UNTESTED"
+                print(f"{dev['name']} [{status}] iface {d['interface_number']} usage {d['usage_page']:#06x}/{d['usage']:#06x}")
+        if not any_found:
+            print("no supported mouse found")
+        return
+
+    if a.cmd == "import-core":
+        state = import_core()
+        if not state:
+            raise SystemExit("no Model O2 Mini (wired) settings found in Glorious Core's datastore")
+        save_state(state)
+        print("imported; run 'apply' to send them to the mouse")
+        return
+
+    state = load_state()
+    pnum = a.profile or state["active_profile"]
+    prof = state["profiles"][str(pnum)]
+    light, perf, binds = prof["lighting"], prof["performance"], prof["bindings"]
+
+    if a.cmd == "status":
+        print(json.dumps({"active_profile": state["active_profile"], "editing": pnum, **prof}, indent=2))
+        return
+    if a.cmd == "bindings":
+        for b in BUTTONS:
+            print(f"{b:8} {binds.get(b, DEFAULT_BINDINGS[b])}")
+        return
+
+    own = mouse is None
+    if own:
+        mouse = Mouse()
+    mouse.verbose = not a.quiet
+    try:
+        handled, result = run_mouse_reads(a, state, mouse, engine)
+    except BaseException:
+        if own:
+            mouse.close()
+        raise
+    if handled:
+        if own:
+            mouse.close()
+        return result
+
+    before = copy.deepcopy(state)
+    send = []  # packets to send
+
+    if a.cmd == "color":
+        light.update(effect="solid", colors=[a.rgb])
+        if a.brightness is not None:
+            light["brightness"] = a.brightness
+        send.append(lighting_report(pnum, light))
+    elif a.cmd == "effect":
+        light["effect"] = a.name
+        if a.colors:
+            light["colors"] = a.colors
+        if a.speed is not None:
+            light["speed"] = a.speed
+        if a.brightness is not None:
+            light["brightness"] = a.brightness
+        send.append(lighting_report(pnum, light))
+    elif a.cmd == "brightness":
+        light["brightness"] = a.value
+        send.append(lighting_report(pnum, light))
+    elif a.cmd == "off":
+        light["effect"] = "off"
+        send.append(lighting_report(pnum, light))
+
+    elif a.cmd in ("dpi", "dpi-stage", "dpi-next", "dpi-prev", "dpi-stages", "polling", "lod", "debounce", "motion-sync"):
+        stages = perf["stages"]
+        if a.cmd == "dpi":
+            match = next((i for i, s in enumerate(stages) if s["dpi"] == a.value), None)
+            if match is not None:
+                perf["stage"] = match + 1
+            else:
+                stages[perf["stage"] - 1]["dpi"] = a.value
+        elif a.cmd == "dpi-stage":
+            if a.index > len(stages):
+                raise SystemExit(f"only {len(stages)} stages defined")
+            perf["stage"] = a.index
+        elif a.cmd == "dpi-next":
+            perf["stage"] = perf["stage"] % len(stages) + 1
+        elif a.cmd == "dpi-prev":
+            perf["stage"] = (perf["stage"] - 2) % len(stages) + 1
+        elif a.cmd == "dpi-stages":
+            if len(a.values) > MAX_STAGES:
+                raise SystemExit(f"at most {MAX_STAGES} stages")
+            old_colors = [s["color"] for s in stages] + STAGE_COLORS
+            perf["stages"] = [{"dpi": v, "color": old_colors[i]} for i, v in enumerate(a.values)]
+            perf["stage"] = min(perf["stage"], len(a.values))
+        elif a.cmd == "polling":
+            perf["polling"] = a.hz
+        elif a.cmd == "lod":
+            perf["lod"] = a.value
+        elif a.cmd == "debounce":
+            perf["debounce"] = a.value
+        elif a.cmd == "motion-sync":
+            perf["motion_sync"] = a.value == "on"
+        dpi_max = mouse.ensure_open().get("dpi_max", DPI_MAX)
+        too_high = [s["dpi"] for s in perf["stages"] if s["dpi"] > dpi_max]
+        if too_high:
+            raise SystemExit(f"the {mouse.device['name']} goes up to {dpi_max} DPI (asked for {too_high[0]})")
+        send.append(performance_report(pnum, perf))
+        print(f"profile {pnum}: stage {perf['stage']}/{len(perf['stages'])} = "
+              f"{perf['stages'][perf['stage'] - 1]['dpi']} DPI")
+
+    elif a.cmd == "bind":
+        if a.button == "left" and not a.force:
+            raise SystemExit("refusing to rebind the left button without --force (you could lose clicking)")
+        try:
+            binds[a.button] = normalize_binding(a.action)
+        except (ValueError, KeyError, StopIteration) as e:
+            raise SystemExit(f"bad binding {a.action!r}: {e}")
+        send.append(bindings_report(pnum, binds))
+        print(f"profile {pnum}: {a.button} -> {binds[a.button]}")
+    elif a.cmd == "unbind":
+        binds[a.button] = DEFAULT_BINDINGS[a.button]
+        send.append(bindings_report(pnum, binds))
+
+    elif a.cmd == "profile":
+        state["active_profile"] = a.index
+        send.append(new_report(CMD_SET_PROFILE, a.index))
+    elif a.cmd == "apply":
+        send += [lighting_report(pnum, light), performance_report(pnum, perf), bindings_report(pnum, binds)]
+
+    try:
+        for buf in send:
+            mouse.send(buf, delay=0.15 if len(send) > 1 else 0.03)
+    finally:
+        if own:
+            mouse.close()
+    if state != before:
+        save_state(state)
+
+
+def device_info(mouse):
+    d = mouse.device
+    if not d:
+        return None
+    return {"name": d["name"], "tested": d["tested"], "live": bool(d.get("direct") and d.get("readback")),
+            "readback": bool(d.get("readback")), "dpi_max": d.get("dpi_max", DPI_MAX)}
+
+
+def startup(mouse, engine, resume=True):
+    """Shared start-up for the plugin server and the desktop app: find the mouse, read its saved settings into
+    state.json where that's supported (read only), and resume a live effect that was running before."""
+    try:
+        dev = mouse.ensure_open()
+    except SystemExit:
+        return  # not plugged in yet; commands will retry
+    state = load_state()
+    if dev.get("readback"):
+        try:
+            sync_from_mouse(state, mouse, full=True)
+        except Exception:
+            log("start-up sync failed\n" + traceback.format_exc())
+    live = state.get("live")
+    if resume and live and dev.get("direct"):
+        try:
+            set_live(state, dict(live, owner=OWNER))
+            engine.fps = live.get("fps", 30)
+            engine.start(LiveEffect(live["name"], live["color"], live["speed"], live["brightness"], state.get("calibration")))
+        except Exception:
+            log("could not resume live effect\n" + traceback.format_exc())
+
+
+def serve():
+    """Line-based JSON server for the Stream Deck plugin. Keeps the mouse open between commands.
+
+    in:  {"id": 1, "args": ["dpi", "800"]}     ("args": ["state"] just returns the state)
+    out: {"id": 1, "ok": true, "error": null, "result": ..., "state": {...}}
+
+    A live effect runs on a background thread here, and resumes when the server starts if it was running before.
+    """
+    import contextlib
+    import io
+
+    parser = build_parser()
+    mouse = Mouse()
+    mouse.verbose = False
+    engine = LiveEngine(mouse, watch=True)
+    # Always UTF-8 on the pipes (the packaged .exe would otherwise use the Windows code page); -sig drops a BOM.
+    sys.stdin.reconfigure(encoding="utf-8-sig")
+    sys.stdout.reconfigure(encoding="utf-8")
+    out = sys.stdout
+    with contextlib.redirect_stdout(io.StringIO()):
+        startup(mouse, engine)
+    for line in sys.stdin:
+        line = line.strip().lstrip("\ufeff")
+        if not line:
+            continue
+        req_id, ok, err, result = None, True, None, None
+        try:
+            req = json.loads(line)
+            req_id, args = req.get("id"), [str(x) for x in req.get("args", [])]
+            if args != ["state"]:
+                captured = io.StringIO()
+                with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+                    try:
+                        result = run(parser.parse_args(["-q", *args]), mouse, engine)
+                    except SystemExit as e:
+                        if e.code not in (0, None):
+                            ok, err = False, str(e.code) if not isinstance(e.code, int) else captured.getvalue().strip()
+        except Exception as e:  # keep serving whatever happens
+            ok, err = False, f"{type(e).__name__}: {e}"
+            log(traceback.format_exc())
+        if not ok:
+            log(f"serve {line}\n{err}")
+        try:
+            state = load_state()
+        except Exception:
+            state = None
+        out.write(json.dumps({"id": req_id, "ok": ok, "error": err, "result": result, "live_running": engine.running,
+                              "device": device_info(mouse), "state": state}) + "\n")
+        out.flush()
+    # Stream Deck closed the plugin: put the saved lighting back rather than freezing on an effect frame.
+    # state.json keeps "live", so the effect resumes next time.
+    try:
+        engine.stop(restore=True)
+    except BaseException:
+        pass
+    mouse.close()
+
+
+def main():
+    register_install()
+    if sys.argv[1:] == ["serve"]:
+        serve()
+        return
+    a = build_parser().parse_args()
+    try:
+        run(a)
+    except SystemExit as e:
+        if e.code not in (0, None) and not isinstance(e.code, int):
+            log(str(e.code))
+        raise
+    except Exception:
+        log(traceback.format_exc())
+        raise
+
+
+def log(msg):
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(sys.argv[1:]) + "\n" + msg + "\n")
+    except OSError:
+        pass
+
+
+if __name__ == "__main__":
+    main()

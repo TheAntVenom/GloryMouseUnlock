@@ -1,0 +1,383 @@
+"""Desktop window for o2mini: lighting, live effects, DPI and profiles.
+
+    python gui.py
+
+A thin interface: every change runs the same command the command line and the Stream Deck plugin use
+(o2mini.run), so all the logic and every safety check stay in o2mini.py. Commands run on a worker thread so the
+window never freezes; a slider sends one change when you let go of it.
+"""
+import contextlib
+import io
+import os
+import queue
+import sys
+import threading
+import tkinter as tk
+from tkinter import colorchooser, ttk
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import o2mini as m  # noqa: E402
+
+BG, PANEL, FG, DIM, ACCENT = "#16171b", "#202228", "#e8e8ea", "#8b8d96", "#ff5a1f"
+
+# (label, kind, name): kind "builtin" runs on the mouse itself, "live" is streamed from this PC
+MODES = [
+    ("Solid colour", "builtin", "solid"),
+    ("Breathing (one colour)", "builtin", "breathing-single"),
+    ("Breathing", "builtin", "breathing"),
+    ("Seamless breathing", "builtin", "seamless-breathing"),
+    ("Glorious (rainbow)", "builtin", "glorious"),
+    ("Wave", "builtin", "wave"),
+    ("Tail", "builtin", "tail"),
+    ("Rave", "builtin", "rave"),
+    ("Off", "builtin", "off"),
+    ("Live: Fire", "live", "fire"),
+    ("Live: Candle", "live", "candle"),
+    ("Live: Waterfall", "live", "waterfall"),
+    ("Live: Ocean", "live", "ocean"),
+    ("Live: Twinkle", "live", "twinkle"),
+    ("Live: Heartbeat", "live", "heartbeat"),
+]
+USES_COLOR = {"solid", "breathing-single", "breathing", "rave"} | set(m.LIVE_EFFECTS)
+USES_SPEED = {"breathing-single", "breathing", "seamless-breathing", "glorious", "wave", "tail", "rave"} | set(m.LIVE_EFFECTS)
+
+
+class Worker:
+    """Runs o2mini commands one at a time off the UI thread. A newer job with the same key replaces an older one
+    still waiting, so dragging through many values sends only the last."""
+
+    def __init__(self, app):
+        self.app = app
+        self.parser = m.build_parser()
+        self.mouse = m.Mouse()
+        self.mouse.verbose = False
+        self.engine = m.LiveEngine(self.mouse, watch=True)
+        self.q = queue.Queue()
+        self.pending = {}
+        self.lock = threading.Lock()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def submit(self, args, key=None, done=None):
+        with self.lock:
+            k = key or object()
+            fresh = k not in self.pending
+            self.pending[k] = (args, done)
+        if fresh:
+            self.q.put(k)
+
+    def call(self, fn, done=None):
+        self.q.put(("fn", fn, done))
+
+    def _loop(self):
+        while True:
+            item = self.q.get()
+            if isinstance(item, tuple) and item and item[0] == "fn":
+                _, fn, done = item
+                err = self._guard(fn)
+            else:
+                with self.lock:
+                    args, done = self.pending.pop(item)
+                err = self._guard(lambda: m.run(self.parser.parse_args(["-q", *args]), self.mouse, self.engine))
+            self.app.root.after(0, self.app.after_command, err, done)
+
+    @staticmethod
+    def _guard(fn):
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                fn()
+        except SystemExit as e:
+            if e.code not in (0, None):
+                return str(e.code) if not isinstance(e.code, int) else out.getvalue().strip() or "failed"
+        except Exception as e:  # keep the window alive whatever happens
+            m.log(f"gui: {type(e).__name__}: {e}")
+            return f"{type(e).__name__}: {e}"
+        return None
+
+
+class App:
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.title(m.APP_NAME)
+        self.root.configure(bg=BG)
+        self.root.resizable(False, False)
+        self.updating = False  # true while filling widgets from state, so that doesn't send commands
+        self.color = "ff0000"
+        self._style()
+        self._build()
+        self.worker = Worker(self)
+        self.status("Looking for the mouse…")
+        self.worker.call(lambda: m.startup(self.worker.mouse, self.worker.engine, resume=False))
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    # ---- layout ---------------------------------------------------------------------------------------------
+    def _style(self):
+        s = ttk.Style(self.root)
+        s.theme_use("clam")
+        s.configure(".", background=PANEL, foreground=FG, fieldbackground=BG, bordercolor=PANEL, font=("Segoe UI", 10))
+        s.configure("TFrame", background=PANEL)
+        s.configure("Bg.TFrame", background=BG)
+        s.configure("TLabel", background=PANEL, foreground=FG)
+        s.configure("Dim.TLabel", foreground=DIM)
+        s.configure("Head.TLabel", background=BG, font=("Segoe UI Semibold", 15))
+        s.configure("Sub.TLabel", background=BG, foreground=DIM)
+        s.configure("Section.TLabel", font=("Segoe UI Semibold", 11))
+        s.configure("TButton", background="#2c2f37", foreground=FG, borderwidth=0, padding=(10, 5))
+        s.map("TButton", background=[("active", "#3a3e48"), ("disabled", "#24262c")], foreground=[("disabled", DIM)])
+        s.configure("Stage.TButton", padding=(8, 6), width=6)
+        s.configure("On.TButton", background=ACCENT, foreground="#111", padding=(8, 6), width=6)
+        s.map("On.TButton", background=[("active", ACCENT)])
+        edge = dict(bordercolor="#3a3e48", lightcolor="#3a3e48", darkcolor="#3a3e48")
+        s.configure("TEntry", fieldbackground=BG, foreground=FG, insertcolor=FG, padding=4, **edge)
+        s.configure("TCombobox", arrowcolor=FG, background="#2c2f37", padding=4, **edge)
+        s.map("TCombobox", fieldbackground=[("readonly", BG)], foreground=[("readonly", FG)])
+        s.configure("Horizontal.TScale", background=PANEL, troughcolor=BG)
+        self.root.option_add("*TCombobox*Listbox.background", BG)
+        self.root.option_add("*TCombobox*Listbox.foreground", FG)
+
+    def _panel(self, parent, title):
+        outer = ttk.Frame(parent, padding=14)
+        outer.pack(fill="x", pady=(0, 10))
+        ttk.Label(outer, text=title, style="Section.TLabel").pack(anchor="w", pady=(0, 8))
+        return outer
+
+    def _build(self):
+        wrap = ttk.Frame(self.root, style="Bg.TFrame", padding=16)
+        wrap.pack(fill="both")
+
+        top = ttk.Frame(wrap, style="Bg.TFrame")
+        top.pack(fill="x", pady=(0, 12))
+        ttk.Label(top, text=m.APP_NAME, style="Head.TLabel").pack(side="left")
+        self.profile_var = tk.IntVar(value=1)
+        pf = ttk.Frame(top, style="Bg.TFrame")
+        pf.pack(side="right")
+        ttk.Label(pf, text="Profile", style="Sub.TLabel").pack(side="left", padx=(0, 6))
+        self.profile_buttons = []
+        for i in (1, 2, 3):
+            b = ttk.Button(pf, text=str(i), width=3, command=lambda i=i: self.cmd(["profile", str(i)], "profile"))
+            b.pack(side="left", padx=2)
+            self.profile_buttons.append(b)
+        self.device_label = ttk.Label(wrap, text="", style="Sub.TLabel")
+        self.device_label.pack(anchor="w", pady=(0, 10))
+
+        # lighting
+        p = self._panel(wrap, "Lighting")
+        row = ttk.Frame(p)
+        row.pack(fill="x")
+        self.mode_var = tk.StringVar(value=MODES[0][0])
+        self.mode_box = ttk.Combobox(row, textvariable=self.mode_var, values=[x[0] for x in MODES], state="readonly", width=24)
+        self.mode_box.pack(side="left")
+        self.mode_box.bind("<<ComboboxSelected>>", lambda e: self.apply_lighting())
+        self.swatch = tk.Canvas(row, width=34, height=28, highlightthickness=1, highlightbackground="#444", cursor="hand2")
+        self.swatch.pack(side="left", padx=(10, 4))
+        self.swatch.bind("<Button-1>", lambda e: self.pick_color())
+        self.hex_var = tk.StringVar(value="#ff0000")
+        hx = ttk.Entry(row, textvariable=self.hex_var, width=9)
+        hx.pack(side="left")
+        hx.bind("<Return>", lambda e: self.set_hex())
+        hx.bind("<FocusOut>", lambda e: self.set_hex())
+        self.dropper = ttk.Button(row, text="Read from mouse", command=self.capture)
+        self.dropper.pack(side="right")
+
+        self.bright_var = tk.IntVar(value=100)
+        self.speed_var = tk.IntVar(value=50)
+        self.bright_scale = self._slider(p, "Brightness", self.bright_var, self.apply_brightness)
+        self.speed_scale = self._slider(p, "Speed", self.speed_var, self.apply_lighting)
+        self.live_note = ttk.Label(p, text="", style="Dim.TLabel", wraplength=420, justify="left")
+        self.live_note.pack(anchor="w", pady=(6, 0))
+
+        # DPI
+        p = self._panel(wrap, "DPI")
+        self.stage_row = ttk.Frame(p)
+        self.stage_row.pack(fill="x")
+        er = ttk.Frame(p)
+        er.pack(fill="x", pady=(10, 0))
+        ttk.Label(er, text="Stages", style="Dim.TLabel").pack(side="left")
+        self.stages_var = tk.StringVar()
+        se = ttk.Entry(er, textvariable=self.stages_var, width=30)
+        se.pack(side="left", padx=8)
+        se.bind("<Return>", lambda e: self.set_stages())
+        ttk.Button(er, text="Set", command=self.set_stages).pack(side="left")
+        pr = ttk.Frame(p)
+        pr.pack(fill="x", pady=(10, 0))
+        ttk.Label(pr, text="Polling rate", style="Dim.TLabel").pack(side="left")
+        self.poll_var = tk.StringVar()
+        pb = ttk.Combobox(pr, textvariable=self.poll_var, values=[f"{h} Hz" for h in sorted(m.POLLING)], state="readonly", width=9)
+        pb.pack(side="left", padx=8)
+        pb.bind("<<ComboboxSelected>>", lambda e: self.cmd(["polling", self.poll_var.get().split()[0]], "polling"))
+
+        self.status_label = ttk.Label(wrap, text="", style="Sub.TLabel", wraplength=460, justify="left")
+        self.status_label.pack(anchor="w")
+
+    def _slider(self, parent, label, var, on_release):
+        row = ttk.Frame(parent)
+        row.pack(fill="x", pady=(10, 0))
+        ttk.Label(row, text=label, width=11, style="Dim.TLabel").pack(side="left")
+        sc = ttk.Scale(row, from_=0, to=100, orient="horizontal", length=300,
+                       command=lambda v: var.set(round(float(v))))
+        sc.pack(side="left", padx=6)
+        val = ttk.Label(row, textvariable=var, width=4)
+        val.pack(side="left")
+        sc.bind("<ButtonRelease-1>", lambda e: on_release())
+        sc.bind("<KeyRelease>", lambda e: on_release())
+        sc.var = var
+        return sc
+
+    # ---- actions --------------------------------------------------------------------------------------------
+    def mode(self):
+        return next(x for x in MODES if x[0] == self.mode_var.get())
+
+    def cmd(self, args, key=None):
+        self.status("…")
+        self.worker.submit(args, key)
+
+    def apply_lighting(self):
+        if self.updating:
+            return
+        _, kind, name = self.mode()
+        c, b, sp = self.color, str(self.bright_var.get()), str(self.speed_var.get())
+        if kind == "live":
+            self.cmd(["live", name, "--color", c, "--speed", sp, "--brightness", b], "lighting")
+        elif name == "off":
+            self.cmd(["off"], "lighting")
+        elif name == "solid":
+            self.cmd(["color", c, "--brightness", b], "lighting")
+        else:
+            args = ["effect", name, "--speed", sp, "--brightness", b]
+            if name in USES_COLOR:
+                args += ["--colors", c]
+            self.cmd(args, "lighting")
+
+    def apply_brightness(self):
+        if self.updating:
+            return
+        if self.mode()[2] == "off":
+            return
+        self.cmd(["brightness", str(self.bright_var.get())], "lighting")
+
+    def pick_color(self):
+        rgb, hx = colorchooser.askcolor(color="#" + self.color, parent=self.root, title="Lighting colour")
+        if hx:
+            self.color = hx.lstrip("#").lower()
+            self.show_color()
+            self.apply_lighting()
+
+    def set_hex(self):
+        v = self.hex_var.get().strip().lstrip("#").lower()
+        if len(v) == 6 and all(ch in "0123456789abcdef" for ch in v) and v != self.color:
+            self.color = v
+            self.show_color()
+            self.apply_lighting()
+        else:
+            self.show_color()
+
+    def capture(self):
+        self.cmd(["capture"], "capture")
+
+    def set_stages(self):
+        vals = self.stages_var.get().replace(",", " ").split()
+        if vals:
+            self.cmd(["dpi-stages", *vals], "stages")
+
+    # ---- state → widgets ------------------------------------------------------------------------------------
+    def after_command(self, err, done=None):
+        self.refresh()
+        if err:
+            self.status(err, error=True)
+        if done:
+            done()
+
+    def refresh(self):
+        try:
+            state = m.load_state()
+        except Exception as e:
+            self.status(f"could not read settings: {e}", error=True)
+            return
+        dev = self.worker.mouse.device
+        self.updating = True
+        try:
+            if dev:
+                tag = "tested" if dev["tested"] else "untested: settings, DPI and buttons only"
+                self.device_label.configure(text=f"{dev['name']}  ·  {tag}")
+                self.status("Ready")
+            else:
+                self.device_label.configure(text="No supported mouse found. Plug it in by cable.")
+            live_ok = bool(dev and dev.get("direct") and dev.get("readback"))
+            labels = [x[0] for x in MODES if x[1] == "builtin" or live_ok]
+            self.mode_box.configure(values=labels)
+            self.dropper.configure(state="normal" if dev and dev.get("readback") else "disabled")
+
+            active = state.get("active_profile", 1)
+            for i, b in enumerate(self.profile_buttons, 1):
+                b.configure(style="On.TButton" if i == active else "TButton", width=3)
+            prof = state["profiles"][str(active)]
+            live = state.get("live")
+            lt = prof["lighting"]
+            if live and self.worker.engine.running:
+                self.mode_var.set(next(x[0] for x in MODES if x[1] == "live" and x[2] == live["name"]))
+                self.color = live["color"]
+                self.bright_var.set(live["brightness"])
+                self.speed_var.set(live["speed"])
+                self.live_note.configure(text="Live effects run from this PC while this window is open, "
+                                              "and change nothing saved on the mouse.")
+            else:
+                self.mode_var.set(next((x[0] for x in MODES if x[1] == "builtin" and x[2] == lt["effect"]), MODES[0][0]))
+                if lt.get("colors"):
+                    self.color = lt["colors"][0]
+                self.bright_var.set(lt.get("brightness", 100))
+                self.speed_var.set(lt.get("speed", 50))
+                self.live_note.configure(text="")
+            self.bright_scale.set(self.bright_var.get())
+            self.speed_scale.set(self.speed_var.get())
+            name = self.mode()[2]
+            self.speed_scale.state(["!disabled"] if name in USES_SPEED else ["disabled"])
+            self.show_color(dim=name not in USES_COLOR)
+
+            perf = prof["performance"]
+            for w in self.stage_row.winfo_children():
+                w.destroy()
+            for i, st in enumerate(perf["stages"], 1):
+                ttk.Button(self.stage_row, text=str(st["dpi"]),
+                           style="On.TButton" if i == perf["stage"] else "Stage.TButton",
+                           command=lambda i=i: self.cmd(["dpi-stage", str(i)], "dpi")).pack(side="left", padx=(0, 6))
+            self.stages_var.set(" ".join(str(s["dpi"]) for s in perf["stages"]))
+            self.poll_var.set(f"{perf['polling']} Hz")
+        finally:
+            self.updating = False
+
+    def show_color(self, dim=False):
+        self.hex_var.set("#" + self.color)
+        self.swatch.delete("all")
+        self.swatch.create_rectangle(0, 0, 40, 40, fill="#" + self.color, outline="")
+        if dim:
+            self.swatch.create_line(0, 28, 34, 0, fill="#888", width=2)
+
+    def status(self, text, error=False):
+        self.status_label.configure(text=text, foreground="#ff6b6b" if error else DIM)
+
+    def close(self):
+        def done():
+            self.root.destroy()
+        self.status("Closing…")
+
+        def stop():
+            if self.worker.engine.running:
+                self.worker.engine.stop(restore=True)
+                st = m.load_state()
+                if (st.get("live") or {}).get("owner") == m.OWNER:
+                    m.set_live(st, None)
+            self.worker.mouse.close()
+        self.worker.call(stop, done)
+
+    def run(self):
+        self.refresh()
+        self.root.mainloop()
+
+
+def main():
+    m.register_install()
+    App().run()
+
+
+if __name__ == "__main__":
+    main()

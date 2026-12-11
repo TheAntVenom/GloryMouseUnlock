@@ -1,0 +1,3 @@
+-r requirements.txt
+pyinstaller>=6.0     # building the .exe files (build.ps1)
+capstone>=5.0        # tools/firmware: disassembling firmware images for research

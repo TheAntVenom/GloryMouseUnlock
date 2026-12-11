@@ -1,0 +1,135 @@
+# GloryMouseUnlock
+
+Open-source control for Glorious mice: lighting, **live effects**, DPI, polling rate, buttons and profiles.
+No Glorious Core required.
+
+> Unofficial. Not affiliated with, endorsed by or supported by Glorious. "Glorious" and "Model O2" are
+> trademarks of their owner and are used here only to say which hardware this works with.
+
+## What it does
+
+- **Lighting:** every built-in effect, any colour, brightness and speed.
+- **Live effects:** Fire, Candle, Waterfall, Ocean, Twinkle and Heartbeat, rendered on your PC and streamed to the
+  mouse at 30 to 60 frames a second. They use the mouse's temporary colour mode, so nothing is written to the
+  mouse while they run, and there's no wear.
+- **DPI:** pick a stage, edit the stage list (up to 6), change the polling rate, lift-off distance, debounce and
+  motion sync.
+- **Buttons:** remap any button except left click to keys, key combos, media keys, mouse functions or DPI
+  functions (command line).
+- **Profiles:** switch between the mouse's 3 onboard profiles.
+- **Reads your mouse:** on start it reads what's actually saved on the mouse, so it shows your real settings.
+
+Three ways to use it, all sharing the same settings:
+
+| | |
+|---|---|
+| **Desktop app** | `GloryMouseUnlock.exe`: a small window. |
+| **Stream Deck plugin** | buttons and dials for colour, live effects, brightness, DPI and profiles. |
+| **Command line** | `gmu.exe`: for scripts, hotkeys (AutoHotkey etc.) or anything else. |
+
+## Supported mice
+
+| Mouse | Status |
+|---|---|
+| Model O2 Mini (wired) | **Tested.** Everything works. |
+| Model O2 (wired) | Should work, **untested.** Settings, DPI and buttons only; live effects and reading settings back are switched off. |
+| Model D2 (wired) | Should work, **untested.** Same as the Model O2. |
+| Wireless models, Pro series, Model I / I2, O3 / D3, Model O Eternal | Not supported yet: they use different protocols. |
+
+The two untested mice use exactly the same code in Glorious Core as the O2 Mini, so their settings commands are
+identical. Live effects use commands found in the O2 Mini's own firmware, so they stay off on other mice until
+someone checks those mice's firmware the same way. If you have one of these mice, reports are very welcome.
+
+## Install
+
+1. Download `GloryMouseUnlock-windows.zip` (and the `.streamDeckPlugin` if you use a Stream Deck) from the
+   [latest release](../../releases/latest).
+2. Unzip the `GloryMouseUnlock` folder anywhere you like (for example `C:\Program Files\GloryMouseUnlock`) and run
+   `GloryMouseUnlock.exe` once. Windows may warn about an unknown publisher, because the app isn't code-signed.
+3. **Stream Deck (optional):** double-click `GloryMouseUnlock.streamDeckPlugin`. The plugin uses the app you
+   just installed. Run the app once first so the plugin can find it.
+
+Close Glorious Core while using GloryMouseUnlock, or the two will fight over the mouse. Your settings live in
+`%APPDATA%\GloryMouseUnlock`.
+
+### Running from source
+
+Python 3.10 or newer on Windows:
+
+```
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python gui.py            # desktop app
+.venv\Scripts\python o2mini.py --help  # command line
+```
+
+Settings are kept next to the script when running from source.
+
+### Building the release
+
+```
+.venv\Scripts\pip install -r requirements-dev.txt
+powershell -ExecutionPolicy Bypass -File build.ps1
+```
+
+This makes `release\` with the app, the plugin, a zip and SHA-256 checksums. The Stream Deck plugin's source is in
+[streamdeck/](streamdeck/); `node build.mjs` there makes a development build that runs this source checkout
+instead of the installed app.
+
+## Project layout
+
+| Path | What it is |
+|---|---|
+| `o2mini.py` | everything that talks to the mouse: protocol, safety allow-list, effects, command line, and the `serve` mode the plugin uses |
+| `gui.py` | the desktop app (a thin window over `o2mini.py`) |
+| `streamdeck/` | the Stream Deck plugin (TypeScript; a thin interface over `serve`) |
+| `demo.py` | a 25-second light show, for showing it off |
+| `PROTOCOL.md` | the USB protocol and firmware notes |
+| `tools/` | research scripts: reading Glorious Core's app package, and disassembling firmware images (you supply the files) |
+
+All the logic lives in `o2mini.py`, so a new interface (a tray icon, a web page, another macro pad) only needs to
+run its commands or talk to `gmu serve` (one JSON request per line on stdin, one reply per line on stdout).
+
+## Command line examples
+
+```
+gmu color ff0000 --brightness 80
+gmu effect wave --speed 70
+gmu live fire --color ff3000         (Ctrl+C stops)
+gmu dpi 800
+gmu dpi-stages 400 800 1600 3200
+gmu polling 1000
+gmu bind back key:ctrl+shift+F5
+gmu bind forward media:PlayPause
+gmu profile 2
+gmu sync                             (read the mouse's saved settings)
+```
+
+`gmu --help` lists everything.
+
+## Safety: it can't brick your mouse
+
+Every packet passes an allow-list before it reaches USB, set per mouse model:
+
+- **Settings commands** (profile, lighting, buttons, DPI): the same ones Glorious Core sends. They store settings in
+  the mouse's settings memory, never in its program memory.
+- **Temporary colour commands:** RAM only; unplugging the mouse clears them.
+- **Read commands:** read only.
+
+Firmware updates, the bootloader, program-memory writes and sensor-register writes are **never** sent, on any
+mouse. The allow-list is `allowed_commands()` in `o2mini.py`.
+
+## How it works
+
+The protocol was worked out from Glorious Core's own behaviour and the O2 Mini's firmware, for compatibility.
+No Glorious code or files are included. See [PROTOCOL.md](PROTOCOL.md) for the full packet format.
+
+## Contributing
+
+Bug reports, and especially reports from owners of the untested mice, are welcome in the issues. Please say which
+mouse you have and what you tried.
+
+## License
+
+[GPL-3.0](LICENSE). You can use, change and share it freely; if you share a changed version, it has to stay
+open source under the same license.

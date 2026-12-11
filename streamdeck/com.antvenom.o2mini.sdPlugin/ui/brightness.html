@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Mouse Brightness</title>
+  <link rel="stylesheet" href="pi.css" />
+</head>
+<body>
+  <div class="row" id="modeRow">
+    <label for="mode">When pressed</label>
+    <select id="mode" data-key="mode" data-default="set">
+      <option value="set">Set brightness to…</option>
+      <option value="up">Brighter</option>
+      <option value="down">Dimmer</option>
+      <option value="toggle">Lights on / off</option>
+    </select>
+  </div>
+  <div class="row" id="valueRow">
+    <label for="value">Brightness</label>
+    <input type="range" id="value" data-key="value" data-default="50" min="0" max="100" step="5" data-unit="%" />
+    <output for="value"></output>
+  </div>
+  <div class="row" id="stepRow">
+    <label for="step">Step</label>
+    <input type="range" id="step" data-key="step" data-default="10" min="5" max="50" step="5" data-unit="%" />
+    <output for="step"></output>
+  </div>
+  <div class="hint">Keeps the current colour and effect. On a Stream Deck + dial: turn to adjust (by the step), press to turn the lights on or off.</div>
+  <script src="pi.js"></script>
+  <script>
+    window.piChanged = function (s) {
+      document.getElementById("valueRow").classList.toggle("hidden", s.mode !== "set");
+      document.getElementById("stepRow").classList.toggle("hidden", s.mode === "set" || s.mode === "toggle");
+    };
+  </script>
+</body>
+</html>
