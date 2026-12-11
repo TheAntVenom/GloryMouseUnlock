@@ -1263,21 +1263,50 @@ def device_info(mouse):
             "readback": bool(d.get("readback")), "dpi_max": d.get("dpi_max", DPI_MAX)}
 
 
-def startup(mouse, engine, resume=True):
+COMMAND_LOCK = threading.RLock()  # one command at a time per process (serve loop, start-up retry, desktop app)
+STARTUP_RETRY = 2.0  # seconds between looks for a mouse that isn't there yet
+
+
+def startup(mouse, engine, resume=True, wait=False):
     """Shared start-up for the plugin server and the desktop app: find the mouse, read its saved settings into
-    state.json where that's supported (read only), and resume a live effect that was running before."""
+    state.json where that's supported (read only), and resume a live effect that was running before.
+
+    wait=True: if the mouse isn't there yet (at boot Stream Deck can start before Windows has set the mouse up, or
+    it's simply unplugged), keep looking in the background and finish start-up as soon as it appears."""
     try:
-        dev = mouse.ensure_open()
+        mouse.ensure_open()
     except SystemExit:
-        return  # not plugged in yet; commands will retry
+        if wait:
+            threading.Thread(target=_startup_when_found, args=(mouse, engine, resume), daemon=True).start()
+        return
+    with COMMAND_LOCK:
+        _startup_found(mouse, engine, resume)
+
+
+def _startup_when_found(mouse, engine, resume):
+    while True:
+        time.sleep(STARTUP_RETRY)
+        with COMMAND_LOCK:
+            if mouse.device is None:  # a command may have opened it meanwhile
+                try:
+                    mouse.ensure_open()
+                except SystemExit:
+                    continue
+            log(f"start-up: found the {mouse.device['name']}")
+            _startup_found(mouse, engine, resume)
+            return
+
+
+def _startup_found(mouse, engine, resume):
+    dev = mouse.device
     state = load_state()
     if dev.get("readback"):
         try:
             sync_from_mouse(state, mouse, full=True)
         except Exception:
             log("start-up sync failed\n" + traceback.format_exc())
-    live = state.get("live")
-    if resume and live and dev.get("direct"):
+    live = state.get("live")  # re-read: a command while we waited may have stopped or replaced the effect
+    if resume and live and dev.get("direct") and not engine.running:
         try:
             set_live(state, dict(live, owner=OWNER))
             engine.fps = live.get("fps", 30)
@@ -1306,7 +1335,7 @@ def serve():
     sys.stdout.reconfigure(encoding="utf-8")
     out = sys.stdout
     with contextlib.redirect_stdout(io.StringIO()):
-        startup(mouse, engine)
+        startup(mouse, engine, wait=True)
     for line in sys.stdin:
         line = line.strip().lstrip("\ufeff")
         if not line:
@@ -1319,7 +1348,8 @@ def serve():
                 captured = io.StringIO()
                 with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
                     try:
-                        result = run(parser.parse_args(["-q", *args]), mouse, engine)
+                        with COMMAND_LOCK:
+                            result = run(parser.parse_args(["-q", *args]), mouse, engine)
                     except SystemExit as e:
                         if e.code not in (0, None):
                             ok, err = False, str(e.code) if not isinstance(e.code, int) else captured.getvalue().strip()
