@@ -48,7 +48,7 @@ someone checks those mice's firmware the same way. If you have one of these mice
 ## Install
 
 1. Download `GloryMouseUnlock-windows.zip` (and the `.streamDeckPlugin` if you use a Stream Deck) from the
-   [latest release](../../releases/latest).
+   [releases page](../../releases).
 2. Unzip the `GloryMouseUnlock` folder anywhere you like (for example `C:\Program Files\GloryMouseUnlock`) and run
    `GloryMouseUnlock.exe` once. Windows may warn about an unknown publisher, because the app isn't code-signed.
 3. **Stream Deck (optional):** double-click `GloryMouseUnlock.streamDeckPlugin`. The plugin uses the app you
