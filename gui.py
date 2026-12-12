@@ -18,14 +18,34 @@ import sys
 import threading
 import time
 import tkinter as tk
+import types
 from tkinter import colorchooser, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import o2mini as m  # noqa: E402
+import effects  # noqa: E402
 
-BG, PANEL, FG, DIM, ACCENT = "#16171b", "#202228", "#e8e8ea", "#8b8d96", "#ff5a1f"
-WARN = "#ffb547"
+THEMES = {
+    "dark": dict(bg="#16171b", panel="#202228", fg="#e8e8ea", dim="#8b8d96", accent="#ff5a1f", warn="#ffb547",
+                 error="#ff6b6b", button="#2c2f37", hover="#3a3e48", off="#24262c", edge="#3a3e48"),
+    "light": dict(bg="#eeeff2", panel="#ffffff", fg="#1b1c20", dim="#5d606a", accent="#ff6a33", warn="#8a5200",
+                  error="#c22a2a", button="#e4e6eb", hover="#d5d8df", off="#f1f2f4", edge="#b9bdc7"),
+}
+T = types.SimpleNamespace(**THEMES["dark"])  # the colours in use; App.follow_system() switches them
+
+
+def system_theme():
+    """Windows' "Choose your mode" setting for apps."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+            return "light" if winreg.QueryValueEx(k, "AppsUseLightTheme")[0] else "dark"
+    except OSError:
+        return "light"  # what Windows itself uses when nothing is set
+
+
 CLIENT = "GloryMouseUnlock app"  # how this window names itself to the service (see "owners" in o2mini.py)
+MINE = "Mine: "  # in the mode list, before the name of an effect saved in the effects creator
 POLL_MS = 1200  # how often the window checks for changes made elsewhere
 
 # (label, kind, name): kind "builtin" runs on the mouse itself, "live" is streamed from this PC
@@ -119,7 +139,8 @@ class App:
     def __init__(self):
         self.root = tk.Tk()
         self.root.title(m.APP_NAME)
-        self.root.configure(bg=BG)
+        self.theme = system_theme()
+        T.__dict__.update(THEMES[self.theme])
         self.root.resizable(False, False)
         self.updating = False  # true while filling widgets from state, so that doesn't send commands
         self.dragging = False  # a slider is held: don't move it under the cursor
@@ -127,6 +148,7 @@ class App:
         self.color = "ff0000"
         self._style()
         self._build()
+        self._paint()
         self.worker = Worker(self)
         self.status("Looking for the mouse…")
         self.worker.call(self.connect)
@@ -136,28 +158,56 @@ class App:
     def _style(self):
         s = ttk.Style(self.root)
         s.theme_use("clam")
-        s.configure(".", background=PANEL, foreground=FG, fieldbackground=BG, bordercolor=PANEL, font=("Segoe UI", 10))
-        s.configure("TFrame", background=PANEL)
-        s.configure("Bg.TFrame", background=BG)
-        s.configure("TLabel", background=PANEL, foreground=FG)
-        s.configure("Dim.TLabel", foreground=DIM)
-        s.configure("Head.TLabel", background=BG, font=("Segoe UI Semibold", 15))
-        s.configure("Sub.TLabel", background=BG, foreground=DIM)
+        s.configure(".", background=T.panel, foreground=T.fg, fieldbackground=T.bg, bordercolor=T.panel, font=("Segoe UI", 10))
+        s.configure("TFrame", background=T.panel)
+        s.configure("Bg.TFrame", background=T.bg)
+        s.configure("TLabel", background=T.panel, foreground=T.fg)
+        s.configure("Dim.TLabel", foreground=T.dim)
+        s.configure("Head.TLabel", background=T.bg, font=("Segoe UI Semibold", 15))
+        s.configure("Sub.TLabel", background=T.bg, foreground=T.dim)
         s.configure("Section.TLabel", font=("Segoe UI Semibold", 11))
-        s.configure("TButton", background="#2c2f37", foreground=FG, borderwidth=0, padding=(10, 5))
-        s.map("TButton", background=[("active", "#3a3e48"), ("disabled", "#24262c")], foreground=[("disabled", DIM)])
+        s.configure("TButton", background=T.button, foreground=T.fg, borderwidth=0, padding=(10, 5))
+        s.map("TButton", background=[("active", T.hover), ("disabled", T.off)], foreground=[("disabled", T.dim)])
         s.configure("Stage.TButton", padding=(8, 6), width=6)
-        s.configure("On.TButton", background=ACCENT, foreground="#111", padding=(8, 6), width=6)
-        s.map("On.TButton", background=[("active", ACCENT)])
-        edge = dict(bordercolor="#3a3e48", lightcolor="#3a3e48", darkcolor="#3a3e48")
-        s.configure("TEntry", fieldbackground=BG, foreground=FG, insertcolor=FG, padding=4, **edge)
-        s.configure("TCombobox", arrowcolor=FG, background="#2c2f37", padding=4, **edge)
-        s.map("TCombobox", fieldbackground=[("readonly", BG)], foreground=[("readonly", FG)])
-        s.configure("Horizontal.TScale", background=PANEL, troughcolor=BG)
-        s.configure("Bg.TCheckbutton", background=BG, foreground=DIM, indicatorbackground=PANEL, indicatorforeground=ACCENT)
-        s.map("Bg.TCheckbutton", background=[("active", BG)], indicatorbackground=[("selected", PANEL)])
-        self.root.option_add("*TCombobox*Listbox.background", BG)
-        self.root.option_add("*TCombobox*Listbox.foreground", FG)
+        s.configure("On.TButton", background=T.accent, foreground="#111", padding=(8, 6), width=6)
+        s.map("On.TButton", background=[("active", T.accent)])
+        edge = dict(bordercolor=T.edge, lightcolor=T.edge, darkcolor=T.edge)
+        s.configure("TEntry", fieldbackground=T.bg, foreground=T.fg, insertcolor=T.fg, padding=4, **edge)
+        s.configure("TCombobox", arrowcolor=T.fg, background=T.button, padding=4, **edge)
+        s.map("TCombobox", fieldbackground=[("readonly", T.bg)], foreground=[("readonly", T.fg)])
+        s.configure("Horizontal.TScale", background=T.panel, troughcolor=T.bg)
+        s.configure("Bg.TCheckbutton", background=T.bg, foreground=T.dim, indicatorbackground=T.panel, indicatorforeground=T.accent)
+        s.map("Bg.TCheckbutton", background=[("active", T.bg)], indicatorbackground=[("selected", T.panel)])
+
+    def _paint(self):
+        """Colours that ttk styles don't reach: the window itself, its title bar, the swatch and open drop-down lists."""
+        self.root.configure(bg=T.bg)
+        self.swatch.configure(highlightbackground=T.edge, bg=T.panel)
+        for box in (self.mode_box, self.poll_box):
+            popdown = self.root.tk.call("ttk::combobox::PopdownWindow", box)
+            self.root.tk.call(f"{popdown}.f.l", "configure", "-background", T.bg, "-foreground", T.fg,
+                              "-selectbackground", T.accent, "-selectforeground", "#111")
+        try:
+            import ctypes
+            self.root.update_idletasks()
+            frame = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            dark = ctypes.c_int(self.theme == "dark")
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(frame, 20, ctypes.byref(dark), 4)  # dark title bar
+        except (OSError, AttributeError):
+            pass  # older Windows: the title bar stays as it is
+
+    def follow_system(self):
+        """Switch colours when Windows switches between light and dark."""
+        now = system_theme()
+        if now == self.theme:
+            return
+        self.theme = now
+        T.__dict__.update(THEMES[now])
+        self._style()
+        self._paint()
+        self.status(self.status_label.cget("text"), self.status_error)
+        self.owner_label.configure(foreground=T.dim)
+        self.seen = None  # the next refresh redraws the rest, such as a warning's own colour
 
     def _panel(self, parent, title):
         outer = ttk.Frame(parent, padding=14)
@@ -194,7 +244,7 @@ class App:
         self.mode_box = ttk.Combobox(row, textvariable=self.mode_var, values=[x[0] for x in MODES], state="readonly", width=24)
         self.mode_box.pack(side="left")
         self.mode_box.bind("<<ComboboxSelected>>", lambda e: self.apply_lighting())
-        self.swatch = tk.Canvas(row, width=34, height=28, highlightthickness=1, highlightbackground="#444", cursor="hand2")
+        self.swatch = tk.Canvas(row, width=34, height=28, highlightthickness=1, highlightbackground=T.edge, cursor="hand2")
         self.swatch.pack(side="left", padx=(10, 4))
         self.swatch.bind("<Button-1>", lambda e: self.pick_color())
         self.hex_var = tk.StringVar(value="#ff0000")
@@ -204,6 +254,9 @@ class App:
         hx.bind("<FocusOut>", lambda e: self.set_hex())
         self.dropper = ttk.Button(row, text="Read from mouse", command=self.capture)
         self.dropper.pack(side="right")
+
+        self.creator_button = ttk.Button(p, text="Effects creator…", command=self.open_creator)
+        self.creator_button.pack(anchor="w", pady=(10, 0))
 
         self.bright_var = tk.IntVar(value=100)
         self.speed_var = tk.IntVar(value=50)
@@ -228,9 +281,9 @@ class App:
         pr.pack(fill="x", pady=(10, 0))
         ttk.Label(pr, text="Polling rate", style="Dim.TLabel").pack(side="left")
         self.poll_var = tk.StringVar()
-        pb = ttk.Combobox(pr, textvariable=self.poll_var, values=[f"{h} Hz" for h in sorted(m.POLLING)], state="readonly", width=9)
-        pb.pack(side="left", padx=8)
-        pb.bind("<<ComboboxSelected>>", lambda e: self.cmd(["polling", self.poll_var.get().split()[0]], "polling"))
+        self.poll_box = ttk.Combobox(pr, textvariable=self.poll_var, values=[f"{h} Hz" for h in sorted(m.POLLING)], state="readonly", width=9)
+        self.poll_box.pack(side="left", padx=8)
+        self.poll_box.bind("<<ComboboxSelected>>", lambda e: self.cmd(["polling", self.poll_var.get().split()[0]], "polling"))
 
         self.autostart_var = tk.BooleanVar(value=bool(m.get_autostart()))
         ttk.Checkbutton(wrap, text="Start with Windows (brings live effects back after a restart)",
@@ -256,7 +309,19 @@ class App:
 
     # ---- actions --------------------------------------------------------------------------------------------
     def mode(self):
-        return next(x for x in MODES if x[0] == self.mode_var.get())
+        label = self.mode_var.get()
+        return next((x for x in MODES if x[0] == label), (label, "custom", label.removeprefix(MINE)))
+
+    def open_creator(self):
+        self.status("Opening the effects creator in your browser…")
+        self.worker.call(m.open_creator)
+
+    @staticmethod
+    def saved_effects():
+        try:
+            return sorted(effects.load_library(), key=str.lower)
+        except (OSError, ValueError, AttributeError):  # unreadable file: the rest of the window still works
+            return []
 
     def cmd(self, args, key=None):
         self.status("…")
@@ -267,7 +332,10 @@ class App:
             return
         _, kind, name = self.mode()
         c, b, sp = self.color, str(self.bright_var.get()), str(self.speed_var.get())
-        if kind == "live":
+        if kind == "custom":
+            if name in self.saved_effects():  # its colours and speed are set in the effects creator
+                self.cmd(["play", "--", name], "lighting")
+        elif kind == "live":
             self.cmd(["live", name, "--color", c, "--speed", sp, "--brightness", b], "lighting")
         elif name == "off":
             self.cmd(["off"], "lighting")
@@ -320,6 +388,7 @@ class App:
 
     def poll(self):
         """Pick up changes made by the Stream Deck, the command line or outside GloryMouseUnlock."""
+        self.follow_system()
         if self.worker.q.empty() and not self.dragging:
             self.worker.call(lambda: self.worker._send([]), lambda: None)
         self.root.after(POLL_MS, self.poll)
@@ -329,7 +398,7 @@ class App:
         live = state.get("live") if self.worker.live_running else None
         if live:
             who = live.get("client") or (own or {}).get("client")
-            text = f"Lighting: Live {live['name'].title()}, from {self.client_label(who)}"
+            text = f"Lighting: Live {live.get('title') or live['name'].title()}, from {self.client_label(who)}"
         elif own:
             text = f"Lighting: {own['what']}, set by {self.client_label(own['client'])}"
         else:
@@ -340,7 +409,7 @@ class App:
             warn = True
         elif own and own["client"] in ("Glorious Core", m.OUTSIDE) and time.time() - own["at"] < 600:
             warn = True
-        self.owner_label.configure(text=text, foreground=WARN if warn else DIM)
+        self.owner_label.configure(text=text, foreground=T.warn if warn else T.dim)
 
     @staticmethod
     def client_label(who):
@@ -354,8 +423,11 @@ class App:
             return
         sig = (json.dumps(state, sort_keys=True), self.worker.live_running, self.worker.core_running,
                json.dumps(self.worker.device, sort_keys=True))
-        focus = self.root.focus_get()
-        if not force and (sig == self.seen or self.dragging or isinstance(focus, ttk.Entry)):
+        try:
+            busy = isinstance(self.root.focus_get(), ttk.Entry)
+        except KeyError:  # tkinter can't name an open drop-down list: one is open, so leave it alone
+            busy = True
+        if not force and (sig == self.seen or self.dragging or busy):
             return
         self.seen = sig
         self.show_owner(state)
@@ -369,8 +441,10 @@ class App:
                     self.status("Ready")
             else:
                 self.device_label.configure(text="No supported mouse found. Plug it in by cable.")
-            live_ok = bool(dev and dev.get("direct") and dev.get("readback"))
+            live_ok = bool(dev and dev.get("live"))
             labels = [x[0] for x in MODES if x[1] == "builtin" or live_ok]
+            if live_ok:
+                labels += [MINE + n for n in self.saved_effects()]
             self.mode_box.configure(values=labels)
             self.dropper.configure(state="normal" if dev and dev.get("readback") else "disabled")
 
@@ -381,8 +455,11 @@ class App:
             live = state.get("live")
             lt = prof["lighting"]
             if live and self.worker.live_running:
-                self.mode_var.set(next(x[0] for x in MODES if x[1] == "live" and x[2] == live["name"]))
-                self.color = live["color"]
+                if live["name"] == "custom":
+                    self.mode_var.set(MINE + live.get("title", "effect"))
+                else:
+                    self.mode_var.set(next(x[0] for x in MODES if x[1] == "live" and x[2] == live["name"]))
+                    self.color = live["color"]
                 self.bright_var.set(live["brightness"])
                 self.speed_var.set(live["speed"])
                 self.live_note.configure(text="Live effects run in the background, even after this window closes, "
@@ -420,7 +497,8 @@ class App:
             self.swatch.create_line(0, 28, 34, 0, fill="#888", width=2)
 
     def status(self, text, error=False):
-        self.status_label.configure(text=text, foreground="#ff6b6b" if error else DIM)
+        self.status_error = error
+        self.status_label.configure(text=text, foreground=T.error if error else T.dim)
 
     def connect(self):
         if not m.ensure_service():

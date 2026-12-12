@@ -5,12 +5,16 @@ export type Stage = { dpi: number; color: string };
 export type Performance = { stages: Stage[]; stage: number; polling: number; lod: number; debounce: number; motion_sync: boolean };
 export type Profile = { lighting: Lighting; performance: Performance; bindings: Record<string, string> };
 /** client: which interface started the effect ("Stream Deck", "GloryMouseUnlock app", ...): the "live flag". */
-export type Live = { name: string; color: string; speed: number; brightness: number; fps?: number; client?: string };
+export type Live = { name: string; color: string; speed: number; brightness: number; fps?: number; client?: string; title?: string };
+/** An effect saved in the effects creator; colors are its seven lights at their brightest, for the button picture. */
+export type SavedEffect = { name: string; colors: string[] };
 export type Owner = { client: string; what: string; at: number };
 export type MouseState = {
 	active_profile: number;
 	profiles: Record<string, Profile>;
 	live?: Live | null;
+	/** changes whenever an effect is saved or deleted in the effects creator */
+	effects_at?: number;
 	owners?: Partial<Record<"lighting" | "dpi" | "profile" | "buttons", Owner>>;
 };
 

@@ -13,8 +13,8 @@ import streamDeck, {
 } from "@elgato/streamdeck";
 
 import { getState, send, sendLatest, startBridge, subscribe, type Reply } from "./bridge";
-import { activeProfile, clampPct, CLIENT, COLORLESS, currentBrightness, currentDpi, EFFECTS, LIVE_EFFECTS, normHex, type MouseState } from "./state";
-import { brightnessImage, colorImage, dpiImage, liveImage, profileImage } from "./images";
+import { activeProfile, clampPct, CLIENT, COLORLESS, currentBrightness, currentDpi, EFFECTS, LIVE_EFFECTS, normHex, type MouseState, type SavedEffect } from "./state";
+import { brightnessImage, colorImage, dpiImage, liveImage, profileImage, savedImage } from "./images";
 
 type AnyAction<T extends JsonObject> = DialAction<T> | KeyAction<T>;
 
@@ -130,7 +130,15 @@ function liveName(s: LiveSettings): string {
 	return LIVE_EFFECTS.includes(s.effect as never) ? s.effect! : "fire";
 }
 
+/** Effects saved in the effects creator are stored in a button's settings as "mine:<name>". */
+const MINE = "mine:";
+function savedName(s: LiveSettings): string | null {
+	return s.effect?.startsWith(MINE) ? s.effect.slice(MINE.length) : null;
+}
+
 function liveArgs(s: LiveSettings): string[] {
+	const mine = savedName(s);
+	if (mine !== null) return ["play", "--", mine]; // its colours, speed and brightness are set in the effects creator
 	return ["live", liveName(s), "--color", normHex(s.color, "ff5a00"),
 		"--speed", String(clampPct(s.speed, 50)), "--brightness", String(clampPct(s.brightness, 100))];
 }
@@ -141,11 +149,42 @@ function liveArgs(s: LiveSettings): string[] {
  */
 function liveMatches(s: LiveSettings, state: MouseState | null): boolean {
 	const l = state?.live;
+	const mine = savedName(s);
+	if (mine !== null) return !!l && l.client === CLIENT && l.name === "custom" && l.title === mine;
 	return !!l && (l.client ?? CLIENT) === CLIENT && l.name === liveName(s) && normHex(l.color, "") === normHex(s.color, "ff5a00");
 }
 
 @action({ UUID: "com.antvenom.o2mini.live" })
 class LiveAction extends MouseAction<LiveSettings> {
+	/** Effects saved in the effects creator; null until the app has answered. */
+	private saved: SavedEffect[] | null = null;
+	private savedAt: number | undefined;
+
+	constructor() {
+		super();
+		subscribe((state) => {
+			if (state?.effects_at !== this.savedAt) void this.loadSaved();
+		});
+		void this.loadSaved();
+	}
+
+	/** Reads the list of saved effects from the app, then updates the buttons and an open settings panel. */
+	private async loadSaved(): Promise<void> {
+		this.savedAt = getState()?.effects_at;
+		const r = await send(["effects"]);
+		if (!r.ok || !Array.isArray(r.result)) return; // an app older than 1.1 doesn't have saved effects
+		this.saved = r.result as SavedEffect[];
+		await this.redrawAll();
+		await this.tellPanel();
+	}
+
+	private async tellPanel(): Promise<void> {
+		const ui = streamDeck.ui.current;
+		if (ui && ui.action.manifestId === this.manifestId) {
+			await ui.sendToPropertyInspector({ saved: this.saved ? this.saved.map((e) => e.name) : null });
+		}
+	}
+
 	/** Press: start this effect, or stop it (back to the saved lighting) if it's the one running. */
 	override async onKeyDown(ev: KeyDownEvent<LiveSettings>): Promise<void> {
 		const s = ev.payload.settings;
@@ -154,7 +193,9 @@ class LiveAction extends MouseAction<LiveSettings> {
 
 	override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, LiveSettings>): Promise<void> {
 		const a = ev.action as AnyAction<LiveSettings>;
-		const p = ev.payload as { apply?: boolean; capture?: boolean; settings?: LiveSettings };
+		const p = ev.payload as { apply?: boolean; capture?: boolean; list?: boolean; creator?: boolean; settings?: LiveSettings };
+		if (p?.list) await this.loadSaved();
+		if (p?.creator) await this.run(a, ["creator"]);
 		if (p?.apply && p.settings) await this.run(a, liveArgs(p.settings));
 		if (p?.capture) {
 			const s = await captureInto(a, p.settings ?? {}, false);
@@ -167,6 +208,12 @@ class LiveAction extends MouseAction<LiveSettings> {
 
 	protected async draw(a: AnyAction<LiveSettings>, s: LiveSettings, state: MouseState | null): Promise<void> {
 		if (!a.isKey()) return;
+		const mine = savedName(s);
+		if (mine !== null) {
+			const found = this.saved?.find((e) => e.name === mine);
+			await a.setImage(savedImage(mine, found?.colors ?? (this.saved ? null : []), liveMatches(s, state)));
+			return;
+		}
 		await a.setImage(liveImage(liveName(s), normHex(s.color, "ff5a00"), clampPct(s.brightness, 100), liveMatches(s, state)));
 	}
 }

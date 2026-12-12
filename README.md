@@ -12,6 +12,9 @@ No Glorious Core required.
 - **Live effects:** Fire, Candle, Waterfall, Ocean, Twinkle and Heartbeat, rendered on your PC and streamed to the
   mouse at 30 to 60 frames a second. They use the mouse's temporary colour mode, so nothing is written to the
   mouse while they run, and there's no wear.
+- **Effects creator:** build your own live effects from up to 16 layers (travel, chase, flash, sparkle, flicker, a
+  step-by-step painter and more), each with its own colours, timing and blending. It opens in your browser, plays on
+  the mouse as you edit, and lets you save effects or share them as text.
 - **DPI:** pick a stage, edit the stage list (up to 6), change the polling rate, lift-off distance, debounce and
   motion sync.
 - **Buttons:** remap any button except left click to keys, key combos, media keys, mouse functions or DPI
@@ -31,6 +34,9 @@ Behind all three is one small **background service** that owns the mouse and run
 itself when needed, so closing the app or Stream Deck never stops an effect. Turn on **Start with Windows** in the
 app (or `gmu autostart on`) and your effect comes back by itself after a restart. `gmu service-stop` stops it and
 puts the mouse's saved lighting back.
+
+The effects creator's page is served by that service to your own PC only (`127.0.0.1`), and needs a key only the app
+hands out. Shared effects are plain settings, never code, and every value is checked when one is loaded.
 
 ## Supported mice
 
@@ -86,13 +92,15 @@ instead of the installed app.
 | Path | What it is |
 |---|---|
 | `o2mini.py` | everything that talks to the mouse: protocol, safety allow-list, effects, command line, and the `serve` mode the plugin uses |
+| `effects.py` | the layer engine behind custom effects, and the saved-effects library |
+| `creator.py`, `creator.html` | the effects creator: a small local web server, and its page |
 | `gui.py` | the desktop app (a thin window over `o2mini.py`) |
 | `streamdeck/` | the Stream Deck plugin (TypeScript; a thin interface over `serve`) |
 | `demo.py` | a 25-second light show, for showing it off |
 | `PROTOCOL.md` | the USB protocol and firmware notes |
-| `tools/` | research scripts: reading Glorious Core's app package, and disassembling firmware images (you supply the files) |
+| `tools/` | research scripts: reading Glorious Core's app package, and disassembling firmware images (you supply the files); `effects_parity.py` checks that the creator's preview matches what the mouse shows |
 
-All the logic lives in `o2mini.py`, so a new interface (a tray icon, a web page, another macro pad) only needs to
+All the logic lives in `o2mini.py` and `effects.py`, so a new interface (a tray icon, a web page, another macro pad) only needs to
 run `gmu` commands or talk to `gmu serve` (one JSON request per line on stdin, one reply per line on stdout), which
 forwards to the service.
 
@@ -102,6 +110,8 @@ forwards to the service.
 gmu color ff0000 --brightness 80
 gmu effect wave --speed 70
 gmu live fire --color ff3000         (Ctrl+C stops)
+gmu creator                          (open the effects creator)
+gmu play "My effect"                 (play an effect you saved there; gmu effects lists them)
 gmu dpi 800
 gmu dpi-stages 400 800 1600 3200
 gmu polling 1000

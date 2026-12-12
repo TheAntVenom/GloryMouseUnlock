@@ -110,6 +110,8 @@ sent to the bootloader, and the updater was never run.
     and writes the LED colour buffer. Nothing is saved. Verified on the mouse: it turned blue, and the
     EEPROM lighting read back identical before and after.
   - `07 07 ...`: per-LED colours. LED i (1–7) takes RGB from bytes `8+3i … 10+3i`. Also RAM-only.
+    On the O2 Mini, LED 1 is at the back and LED 7 at the front. The light bars on both sides show the same seven
+    colours (mirrored), and the scroll wheel has no light.
   - The saved effect comes back on replug, or on any `07 02` or profile load.
 - **Commands to never send:** `07 30` (reboots into the firmware-update bootloader), `07 26` (writes the MCU's
   internal flash at 0x08006100), `07 25` (writes sensor registers), `07 88` (special sensor path in the USB

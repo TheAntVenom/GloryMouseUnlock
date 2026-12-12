@@ -84,6 +84,44 @@ export function liveImage(effect: string, hex: string, brightness: number, activ
 	);
 }
 
+/** An effect saved in the effects creator: its own colours and name. */
+export function savedImage(name: string, colors: string[] | null, active: boolean): string {
+	const lights = Array.from({ length: 7 }, (_, i) => {
+		const c = colors && /^[0-9a-f]{6}$/i.test(colors[6 - i] ?? "") ? "#" + colors[6 - i] : "#3a3a3a"; // front light first
+		return `<rect x="${14 + i * 17}" y="16" width="13" height="44" rx="4" fill="${c}" stroke="#4a4a4a" stroke-width="1"/>`;
+	}).join("");
+	const lines = wrap(name, 12, 2);
+	const size = Math.max(...lines.map((l) => l.length)) > 9 ? 18 : 22;
+	const top = lines.length > 1 ? 84 : 95;
+	const text = lines.map((l, i) => `<text x="72" y="${top + i * 22}" font-size="${size}" fill="#ffffff" ${FONT}>${esc(l)}</text>`).join("");
+	const note = !colors ? "NOT FOUND" : active ? "RUNNING" : "LIVE";
+	return svg(
+		`<rect width="144" height="144" fill="#1c1c1c"/>${lights}${text}` +
+		`<text x="72" y="128" font-size="15" fill="${colors ? "#9a9a9a" : "#ffb547"}" ${FONT}>${note}</text>` + activeBar(active),
+	);
+}
+
+/** Splits a name over at most `max` lines of about `width` characters; what doesn't fit ends in an ellipsis. */
+function wrap(text: string, width: number, max: number): string[] {
+	const lines: string[] = [];
+	let rest = Array.from(text.trim());
+	while (rest.length && lines.length < max) {
+		if (rest.length <= width) {
+			lines.push(rest.join(""));
+			break;
+		}
+		if (lines.length === max - 1) {
+			lines.push(rest.slice(0, width - 1).join("").trimEnd() + "…");
+			break;
+		}
+		const space = rest.slice(0, width + 1).lastIndexOf(" ");
+		const cut = space > 0 ? space : width;
+		lines.push(rest.slice(0, cut).join("").trimEnd());
+		rest = Array.from(rest.slice(cut).join("").trimStart());
+	}
+	return lines.length ? lines : ["?"];
+}
+
 function mixHex(a: string, b: string, t: number): string {
 	const ch = (i: number) => Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t)
 		.toString(16).padStart(2, "0");

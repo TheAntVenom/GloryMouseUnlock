@@ -2,7 +2,7 @@
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "UUID": "com.antvenom.o2mini",
   "Name": "GloryMouseUnlock",
-  "Version": "1.0.0.4",
+  "Version": "1.0.0.5",
   "Author": "AntVenom",
   "Description": "Lighting, live effects, DPI and profiles for Glorious mice, without Glorious Core. Needs the GloryMouseUnlock app.",
   "Category": "GloryMouseUnlock",
@@ -43,7 +43,7 @@
     {
       "UUID": "com.antvenom.o2mini.live",
       "Name": "Mouse Live Effect",
-      "Tooltip": "Fire, candlelight, waterfall and more in any colour, streamed live. Press again to stop.",
+      "Tooltip": "Fire, candlelight, waterfall and more in any colour, or your own effects from the effects creator. Press again to stop.",
       "Icon": "imgs/action-live",
       "PropertyInspectorPath": "ui/live.html",
       "Controllers": [

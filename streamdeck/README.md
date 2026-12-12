@@ -7,7 +7,7 @@ the app's `gmu.exe`.
 | Action | Button | Dial (Stream Deck +) |
 |---|---|---|
 | **Mouse Color** | Applies a colour/effect at a brightness set by a slider in its settings; the dropper next to the colour reads the colour saved on the mouse | – |
-| **Mouse Live Effect** | Fire, candlelight, waterfall, ocean, twinkle or heartbeat in any colour; press again to stop | – |
+| **Mouse Live Effect** | Fire, candlelight, waterfall, ocean, twinkle or heartbeat in any colour, or an effect you saved in the effects creator; press again to stop | – |
 | **Mouse Brightness** | Set to a value, brighter, dimmer, or lights on/off | Turn to adjust, press for on/off |
 | **Mouse DPI** | Set a DPI, go to a stage, or next/previous stage | Turn to change stage, press to set DPI |
 | **Mouse Profile** | Switch to onboard profile 1–3 | – |

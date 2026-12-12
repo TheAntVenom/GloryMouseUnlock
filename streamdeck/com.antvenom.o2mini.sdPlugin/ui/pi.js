@@ -1,6 +1,7 @@
 // Minimal Property Inspector plumbing (Stream Deck's WebSocket protocol), no external libraries.
 // Every input with data-key="name" is saved into the button's settings under that name.
 // data-default sets its starting value; <output for="id"> shows a slider's value.
+// window.piReady() runs once connected; window.piMessage(payload) receives messages from the plugin.
 // A page can define window.piChanged(settings, changedKey) to react (show/hide rows, live preview).
 (function () {
   var ws = null, uuid = null, settings = {};
@@ -60,10 +61,12 @@
     ws.onopen = function () {
       ws.send(JSON.stringify({ event: registerEvent, uuid: uuid }));
       save(); // store the defaults so the button keeps them
+      if (window.piReady) window.piReady();
     };
     ws.onmessage = function (e) {
       var m = JSON.parse(e.data);
       if (m.event === "didReceiveSettings") { settings = m.payload.settings || {}; defaults(); show(); }
+      if (m.event === "sendToPropertyInspector" && window.piMessage) window.piMessage(m.payload || {});
     };
   };
 })();

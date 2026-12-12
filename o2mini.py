@@ -40,6 +40,9 @@ buttons  (left right middle back forward dpi)
 live effects (streamed to the mouse's RAM only: nothing is saved, no wear)
   live fire --color ff4400 [--speed N] [--brightness N] [--fps 30]   (Ctrl+C stops)
        effects: fire candle waterfall ocean twinkle heartbeat
+  creator                open the effects creator in your browser (build effects from layers, live on the mouse)
+  effects                list the effects saved in the creator
+  play NAME              play a saved effect
   direct 0000ff          all LEDs to one colour, temporarily (until replug or a colour change)
   led-test               light LEDs 1-7 one by one, then restore
   calibrate [print|show|set|reset]   LED colour correction for live effects, e.g.
@@ -76,6 +79,11 @@ import time
 import traceback
 
 import hid
+
+# effects.py and creator.py import this file as "o2mini": give them this copy even when it was started as a script.
+sys.modules.setdefault("o2mini", sys.modules[__name__])
+if not getattr(sys, "frozen", False) and os.path.dirname(os.path.abspath(__file__)) not in sys.path:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # the service runs with -I, which leaves it out
 
 APP_NAME = "GloryMouseUnlock"  # also the settings folder name (%APPDATA%\\GloryMouseUnlock): changing it orphans settings
 FROZEN = getattr(sys, "frozen", False)  # running as the packaged .exe
@@ -638,6 +646,14 @@ class LiveEffect:
         return [self.lit(0.12 + 0.88 * min(1.0, beat))] * LED_COUNT
 
 
+def make_effect(live, calibration=None):
+    """The effect that a state.json "live" entry describes."""
+    if live["name"] == "custom":
+        import effects
+        return effects.CustomEffect(live["effect"], calibration)
+    return LiveEffect(live["name"], live["color"], live["speed"], live["brightness"], calibration)
+
+
 class LiveEngine:
     """Background thread that streams an effect to the mouse."""
 
@@ -691,16 +707,21 @@ class LiveEngine:
         nxt = t0
         self._mtime = None
         checked = t0
+        shown, sent_at = None, 0.0
         while not self.stop_event.is_set():
             if self.watch and time.perf_counter() - checked > 0.5:
                 checked = time.perf_counter()
                 if self._taken_over():
                     break
             frame = self.effect.frame(time.perf_counter() - t0)
-            if not self.mouse.send_raw(direct_leds_report(frame)):
-                self.stop_event.wait(1.0)  # unplugged: try again in a second
-                nxt = time.perf_counter()
-                continue
+            # An unchanged picture is repeated only once a second: the mouse keeps it, the repeat covers a replug.
+            if frame != shown or time.perf_counter() - sent_at > 1.0:
+                if not self.mouse.send_raw(direct_leds_report(frame)):
+                    shown = None
+                    self.stop_event.wait(1.0)  # unplugged: try again in a second
+                    nxt = time.perf_counter()
+                    continue
+                shown, sent_at = frame, time.perf_counter()
             nxt += period
             delay = nxt - time.perf_counter()
             if delay < -0.25:  # fell far behind (system sleep etc.): resync instead of bursting
@@ -924,6 +945,10 @@ def build_parser():
     p.add_argument("--speed", type=pct, default=50); p.add_argument("--brightness", type=pct, default=100)
     p.add_argument("--fps", type=int, default=30, choices=range(5, 61), metavar="5-60")
     p.add_argument("--seconds", type=float, help="command line only: stop after this long")
+    s("effects", help="list the effects saved in the effects creator")
+    p = s("play", help="play an effect from the effects creator")
+    p.add_argument("name", nargs="?", default="")
+    p.add_argument("--json", help="play these effect settings instead of a saved effect")
     p = s("led-test"); p.add_argument("--seconds", type=float, default=1.5)
     p = s("calibrate", help="LED colour correction for live effects")
     p.add_argument("action", nargs="?", default="print", choices=("print", "show", "set", "reset"))
@@ -977,7 +1002,7 @@ def sync_from_mouse(state, mouse, full=True, profile=None):
 LIGHTING_COMMANDS = {"color", "effect", "off", "apply", "profile", "direct", "led-test"}
 
 
-NEEDS_DIRECT = {"direct", "live", "led-test"}
+NEEDS_DIRECT = {"direct", "live", "play", "led-test"}
 NEEDS_READBACK = {"read", "capture", "sync"}
 
 
@@ -995,7 +1020,7 @@ def run_mouse_reads(a, state, mouse, engine):
         require(mouse, "readback", "Live lighting")  # stopping an effect reads the saved lighting back
     if a.cmd in NEEDS_READBACK:
         require(mouse, "readback", "Reading settings from the mouse")
-    takes_lighting = a.cmd in LIGHTING_COMMANDS or a.cmd == "live" or (a.cmd == "calibrate" and a.action == "show")
+    takes_lighting = a.cmd in LIGHTING_COMMANDS or a.cmd in ("live", "play") or (a.cmd == "calibrate" and a.action == "show")
     ours = engine is not None and engine.running and (state.get("live") or {}).get("owner") == OWNER
     if takes_lighting and state.get("live") and not ours:
         # A live effect is running in another copy (the Stream Deck plugin, the desktop app or the command line):
@@ -1091,6 +1116,19 @@ def run_mouse_reads(a, state, mouse, engine):
         engine.start(eff)  # after set_live, so its takeover check sees its own entry
         return True, None
 
+    if a.cmd == "play":
+        import effects
+        if engine is None:
+            raise SystemExit("custom effects play through the GloryMouseUnlock service")
+        try:
+            effect = effects.clean_effect(json.loads(a.json)) if a.json else effects.find(a.name)
+        except ValueError as e:
+            raise SystemExit(f"can't play that effect: {e}")
+        engine.fps = 30
+        set_live(state, custom_live(effect))
+        engine.start(effects.CustomEffect(effect, state.get("calibration")))
+        return True, None
+
     if a.cmd == "live-stop":
         if engine:
             engine.stop(restore=True)
@@ -1102,6 +1140,8 @@ def run_mouse_reads(a, state, mouse, engine):
         engine.effect.brightness = a.value
         live = dict(state.get("live") or {})
         live["brightness"] = a.value
+        if live.get("effect"):
+            live["effect"] = dict(live["effect"], bright=a.value)
         set_live(state, live)
         return True, None
 
@@ -1112,6 +1152,13 @@ def run_mouse_reads(a, state, mouse, engine):
 
 
 OWNER = str(os.getpid())  # tags the live effect this copy is streaming, so other copies know to step aside
+
+
+def custom_live(effect, **extra):
+    """state.json "live" entry for an effect from the effects creator. The colour is a fixed placeholder, so editing
+    the effect never looks like another copy taking over."""
+    return {"name": "custom", "title": effect["name"], "color": "ffffff", "speed": 50, "brightness": effect["bright"],
+            "fps": 30, "owner": OWNER, "effect": effect, **extra}
 
 
 def set_live(state, live):
@@ -1130,6 +1177,13 @@ def run(a, mouse=None, engine=None):
         if not any_found:
             print("no supported mouse found")
         return
+
+    if a.cmd == "effects":
+        import effects
+        saved = effects.load_library()
+        names = sorted(saved, key=str.lower)
+        print("\n".join(names) if names else "no saved effects yet (make one with: creator)")
+        return [{"name": n, "colors": effects.picture(saved[n])} for n in names]
 
     if a.cmd == "import-core":
         state = import_core()
@@ -1313,7 +1367,7 @@ def _startup_found(mouse, engine, resume):
         try:
             set_live(state, dict(live, owner=OWNER))
             engine.fps = live.get("fps", 30)
-            engine.start(LiveEffect(live["name"], live["color"], live["speed"], live["brightness"], state.get("calibration")))
+            engine.start(make_effect(live, state.get("calibration")))
         except Exception:
             log("could not resume live effect\n" + traceback.format_exc())
 
@@ -1332,6 +1386,8 @@ OUTSIDE = "outside GloryMouseUnlock"
 def _what(a, state):
     if a.cmd == "live":
         return f"Live: {a.name.title()}"
+    if a.cmd == "play":
+        return f"Live: {(state.get('live') or {}).get('title', 'custom effect')}"
     if a.cmd == "color":
         return f"Colour #{a.rgb}"
     if a.cmd == "effect":
@@ -1355,7 +1411,7 @@ def _what(a, state):
 def record_owner(a, client, effect_was_running):
     """After a successful command: note who now holds the areas it changed."""
     areas = []
-    if a.cmd in LIGHTING_COMMANDS or a.cmd in ("live", "live-stop") or (a.cmd == "calibrate" and a.action == "show"):
+    if a.cmd in LIGHTING_COMMANDS or a.cmd in ("live", "play", "live-stop") or (a.cmd == "calibrate" and a.action == "show"):
         areas.append("lighting")
     if a.cmd == "brightness" and not effect_was_running:  # dimming a running effect leaves it with its owner
         areas.append("lighting")
@@ -1371,7 +1427,7 @@ def record_owner(a, client, effect_was_running):
     owners = state.setdefault("owners", {})
     for area in areas:
         owners[area] = {"client": client, "what": _what(a, state), "at": time.time()}
-    if a.cmd == "live" and state.get("live"):
+    if a.cmd in ("live", "play") and state.get("live"):
         state["live"]["client"] = client
     save_state(state)
 
@@ -1400,9 +1456,10 @@ def core_running():
 # stops an effect, and two interfaces never fight over the mouse. The service starts on demand, or with Windows if
 # the user turns that on.
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.1.0"
 # Clients restart a service that runs different code: the version for the packaged app, the file time from source.
-CODE_STAMP = APP_VERSION if FROZEN else f"src-{os.path.getmtime(os.path.abspath(__file__)):.0f}"
+CODE_STAMP = APP_VERSION if FROZEN else "src-%.0f" % max(
+    os.path.getmtime(os.path.join(os.path.dirname(os.path.abspath(__file__)), f)) for f in ("o2mini.py", "effects.py", "creator.py"))
 KEY_PATH = os.path.join(DATA_DIR, "service.key")  # shared secret: only this user's copies can connect
 
 
@@ -1494,6 +1551,17 @@ def ensure_service(wait=10.0):
     return False
 
 
+def open_creator():
+    """Open the effects creator (a page served by the service on this PC only) in the default browser."""
+    import webbrowser
+    if not ensure_service():
+        raise SystemExit("couldn't start the GloryMouseUnlock service")
+    r = service_call({"creator": True}, timeout=10)
+    if not r or not r.get("url"):
+        raise SystemExit((r or {}).get("error") or "the effects creator didn't start")
+    webbrowser.open(r["url"])
+
+
 def service():
     """The background service: owns the mouse, runs live effects, answers requests on the named pipe."""
     import contextlib
@@ -1576,12 +1644,20 @@ def service():
 
     threading.Thread(target=watch_mouse, daemon=True).start()
 
+    from creator import Creator
+    creator = Creator(mouse, engine, execute)
+
     def handle(conn):
         try:
             while True:
                 req = conn.recv()
                 if req.get("ping"):
                     conn.send({"ok": True, "stamp": CODE_STAMP, "pid": os.getpid()})
+                elif req.get("creator"):
+                    try:
+                        conn.send({"ok": True, "url": creator.url()})
+                    except OSError as e:
+                        conn.send({"ok": False, "error": f"couldn't start the effects creator: {e}"})
                 elif req.get("quit"):
                     conn.send({"ok": True})
                     stopping.set()
@@ -1604,6 +1680,7 @@ def service():
             break
         threading.Thread(target=handle, args=(conn,), daemon=True).start()
     listener.close()
+    creator.close()
     with COMMAND_LOCK:
         try:
             engine.stop(restore=True)  # "live" stays in state.json, so the next service resumes the effect
@@ -1616,7 +1693,8 @@ def service():
 def serve():
     """Line-based JSON bridge for the Stream Deck plugin, forwarding to the background service.
 
-    in:  {"id": 1, "args": ["dpi", "800"]}     ("args": ["state"] just returns the state)
+    in:  {"id": 1, "args": ["dpi", "800"]}     ("args": ["state"] just returns the state, ["creator"] opens the
+                                                effects creator, ["effects"] lists the saved effects as the result)
     out: {"id": 1, "ok": true, "error": null, "result": ..., "live_running": ..., "device": ..., "state": {...}}
 
     When Stream Deck closes, only this bridge ends: the service, and any live effect, keeps running.
@@ -1634,7 +1712,12 @@ def serve():
         try:
             req = json.loads(line)
             req_id, args = req.get("id"), [str(x) for x in req.get("args", [])]
-            args = [] if args == ["state"] else ["-q", *args]
+            if args == ["creator"]:
+                try:
+                    open_creator()
+                except SystemExit as e:
+                    raise RuntimeError(e.code)
+            args = [] if args in (["state"], ["creator"]) else ["-q", *args]
             client = str(req.get("client") or "Stream Deck")
             reply = service_call({"args": args, "client": client})
             if reply is None and ensure_service():  # the service was stopped or restarted: try once more
@@ -1696,6 +1779,10 @@ def main():
     if cmd == ["service-stop"]:
         print("stopped" if service_call({"quit": True}, timeout=5) else "not running")
         return
+    if cmd == ["creator"]:
+        open_creator()
+        print("the effects creator is open in your browser")
+        return
     if cmd == ["autostart"]:
         if sys.argv[2:3] in (["on"], ["off"]):
             set_autostart(sys.argv[2] == "on")
@@ -1703,10 +1790,10 @@ def main():
         return
     a = build_parser().parse_args()  # parse here first, for local error messages and --help
     try:
-        if a.cmd != "list" and not (a.cmd == "live" and a.seconds):
+        if a.cmd not in ("list", "effects") and not (a.cmd == "live" and a.seconds):
             # Through the service when it's running; a live effect starts it, so the effect outlives this command.
             running = service_call({"ping": True}, timeout=3) is not None
-            if running or a.cmd == "live":
+            if running or a.cmd in ("live", "play"):
                 if not ensure_service():
                     raise SystemExit("could not start the GloryMouseUnlock service")
                 r = service_call({"args": sys.argv[1:], "client": "command line"})

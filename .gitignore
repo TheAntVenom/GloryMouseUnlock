@@ -6,6 +6,8 @@
 # personal settings and logs
 state.json
 state.json.tmp
+effects.json
+effects.json.tmp
 *.log
 
 # Python / build output
