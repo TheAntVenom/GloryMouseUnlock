@@ -8,6 +8,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -18,8 +19,8 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("GloryMouseUnlock")]
 [assembly: AssemblyProduct("GloryMouseUnlock")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyInformationalVersion("1.3.0")]  // shown in the window
+[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyInformationalVersion("1.3.1")]  // shown in the window
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 class App : Application
@@ -34,7 +35,31 @@ class App : Application
             using (System.Diagnostics.Process.Start(Bridge.Gmu("service"))) { }
             return;
         }
-        Begin().Run();
+        bool first;
+        var call = new EventWaitHandle(false, EventResetMode.AutoReset, "GloryMouseUnlock window", out first);
+        if (!first)  // it's open already: show that window instead of opening another
+        {
+            AllowSetForegroundWindow(-1);
+            call.Set();
+            return;
+        }
+        var app = Begin();
+        var window = app.MainWindow;
+        var waiting = ThreadPool.RegisterWaitForSingleObject(call, delegate { app.Dispatcher.BeginInvoke(new Action(() => ToFront(window))); },
+                                                             null, Timeout.Infinite, false);
+        window.Closed += delegate { waiting.Unregister(null); call.Dispose(); };  // from here on, a new one may open
+        app.Run();
+    }
+
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int process);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr window);
+
+    static void ToFront(Window w)
+    {
+        if (!w.IsVisible) return;  // still starting: it's about to appear
+        if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal;
+        SetForegroundWindow(GetLastActivePopup(new WindowInteropHelper(w).Handle));  // the pop-up, if one is open
     }
 
     /// The program with its main window, which opens once it's filled in, but no later than after 1.5 seconds.
