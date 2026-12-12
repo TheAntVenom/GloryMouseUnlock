@@ -11,6 +11,7 @@ change when you let go of it.
 """
 import contextlib
 import io
+import json
 import os
 import queue
 import sys
@@ -23,6 +24,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import o2mini as m  # noqa: E402
 
 BG, PANEL, FG, DIM, ACCENT = "#16171b", "#202228", "#e8e8ea", "#8b8d96", "#ff5a1f"
+WARN = "#ffb547"
+CLIENT = "GloryMouseUnlock app"  # how this window names itself to the service (see "owners" in o2mini.py)
+POLL_MS = 1200  # how often the window checks for changes made elsewhere
 
 # (label, kind, name): kind "builtin" runs on the mouse itself, "live" is streamed from this PC
 MODES = [
@@ -54,6 +58,7 @@ class Worker:
         self.app = app
         self.device = None  # from the service's last reply
         self.live_running = False
+        self.core_running = False
         self.q = queue.Queue()
         self.pending = {}
         self.lock = threading.Lock()
@@ -83,14 +88,15 @@ class Worker:
             self.app.root.after(0, self.app.after_command, err, done)
 
     def _send(self, args):
-        r = m.service_call({"args": args})
+        r = m.service_call({"args": args, "client": CLIENT})
         if r is None:
             if not m.ensure_service():
                 raise SystemExit("couldn't start the GloryMouseUnlock service")
-            r = m.service_call({"args": args})
+            r = m.service_call({"args": args, "client": CLIENT})
             if r is None:
                 raise SystemExit("the GloryMouseUnlock service isn't answering")
         self.device, self.live_running = r.get("device"), r.get("live_running", False)
+        self.core_running = r.get("core_running", False)
         if not r["ok"]:
             raise SystemExit(r["error"] or "failed")
 
@@ -116,6 +122,8 @@ class App:
         self.root.configure(bg=BG)
         self.root.resizable(False, False)
         self.updating = False  # true while filling widgets from state, so that doesn't send commands
+        self.dragging = False  # a slider is held: don't move it under the cursor
+        self.seen = None  # last state shown, to redraw only when something changed
         self.color = "ff0000"
         self._style()
         self._build()
@@ -174,7 +182,9 @@ class App:
             b.pack(side="left", padx=2)
             self.profile_buttons.append(b)
         self.device_label = ttk.Label(wrap, text="", style="Sub.TLabel")
-        self.device_label.pack(anchor="w", pady=(0, 10))
+        self.device_label.pack(anchor="w", pady=(0, 6))
+        self.owner_label = ttk.Label(wrap, text="", style="Sub.TLabel", wraplength=460, justify="left")
+        self.owner_label.pack(anchor="w", pady=(0, 10))
 
         # lighting
         p = self._panel(wrap, "Lighting")
@@ -238,7 +248,8 @@ class App:
         sc.pack(side="left", padx=6)
         val = ttk.Label(row, textvariable=var, width=4)
         val.pack(side="left")
-        sc.bind("<ButtonRelease-1>", lambda e: on_release())
+        sc.bind("<ButtonPress-1>", lambda e: setattr(self, "dragging", True))
+        sc.bind("<ButtonRelease-1>", lambda e: (setattr(self, "dragging", False), on_release()))
         sc.bind("<KeyRelease>", lambda e: on_release())
         sc.var = var
         return sc
@@ -301,25 +312,61 @@ class App:
 
     # ---- state → widgets ------------------------------------------------------------------------------------
     def after_command(self, err, done=None):
-        self.refresh()
+        self.refresh(force=done is None)
         if err:
             self.status(err, error=True)
         if done:
             done()
 
-    def refresh(self):
+    def poll(self):
+        """Pick up changes made by the Stream Deck, the command line or outside GloryMouseUnlock."""
+        if self.worker.q.empty() and not self.dragging:
+            self.worker.call(lambda: self.worker._send([]), lambda: None)
+        self.root.after(POLL_MS, self.poll)
+
+    def show_owner(self, state):
+        own = (state.get("owners") or {}).get("lighting")
+        live = state.get("live") if self.worker.live_running else None
+        if live:
+            who = live.get("client") or (own or {}).get("client")
+            text = f"Lighting: Live {live['name'].title()}, from {self.client_label(who)}"
+        elif own:
+            text = f"Lighting: {own['what']}, set by {self.client_label(own['client'])}"
+        else:
+            text = ""
+        warn = False
+        if self.worker.core_running:
+            text += ("\n" if text else "") + "Glorious Core is open and may overwrite changes made here. Close it to avoid surprises."
+            warn = True
+        elif own and own["client"] in ("Glorious Core", m.OUTSIDE) and time.time() - own["at"] < 600:
+            warn = True
+        self.owner_label.configure(text=text, foreground=WARN if warn else DIM)
+
+    @staticmethod
+    def client_label(who):
+        return "this window" if who == CLIENT else (who or "unknown")
+
+    def refresh(self, force=False):
         try:
             state = m.load_state()
         except Exception as e:
             self.status(f"could not read settings: {e}", error=True)
             return
+        sig = (json.dumps(state, sort_keys=True), self.worker.live_running, self.worker.core_running,
+               json.dumps(self.worker.device, sort_keys=True))
+        focus = self.root.focus_get()
+        if not force and (sig == self.seen or self.dragging or isinstance(focus, ttk.Entry)):
+            return
+        self.seen = sig
+        self.show_owner(state)
         dev = self.worker.device
         self.updating = True
         try:
             if dev:
                 tag = "tested" if dev["tested"] else "untested: settings, DPI and buttons only"
                 self.device_label.configure(text=f"{dev['name']}  ·  {tag}")
-                self.status("Ready")
+                if force:
+                    self.status("Ready")
             else:
                 self.device_label.configure(text="No supported mouse found. Plug it in by cable.")
             live_ok = bool(dev and dev.get("direct") and dev.get("readback"))
@@ -395,7 +442,8 @@ class App:
         self.root.destroy()  # the service, and any live effect, keeps running
 
     def run(self):
-        self.refresh()
+        self.refresh(force=True)
+        self.root.after(POLL_MS, self.poll)
         self.root.mainloop()
 
 

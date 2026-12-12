@@ -1318,6 +1318,81 @@ def _startup_found(mouse, engine, resume):
             log("could not resume live effect\n" + traceback.format_exc())
 
 
+# ---------------------------------------------------------------- who controls what ("owners")
+#
+# Every interface names itself ("Stream Deck", "GloryMouseUnlock app", "command line", or any name another project
+# sends). Whoever last changed something holds that area: state.json "owners" says who, what and when, and a
+# running live effect records its client in state.json "live". Interfaces use this to show who has the lighting and
+# to drop their own "on" look when someone else takes over.
+
+DPI_COMMANDS = {"dpi", "dpi-stage", "dpi-next", "dpi-prev", "dpi-stages", "polling", "lod", "debounce", "motion-sync"}
+OUTSIDE = "outside GloryMouseUnlock"
+
+
+def _what(a, state):
+    if a.cmd == "live":
+        return f"Live: {a.name.title()}"
+    if a.cmd == "color":
+        return f"Colour #{a.rgb}"
+    if a.cmd == "effect":
+        return f"Effect: {a.name}"
+    if a.cmd == "off":
+        return "Lights off"
+    if a.cmd == "live-stop":
+        return "Saved lighting"
+    if a.cmd == "direct":
+        return f"Temporary colour #{a.rgb}"
+    if a.cmd == "brightness":
+        return f"Brightness {a.value}%"
+    if a.cmd == "profile":
+        return f"Profile {a.index}"
+    if a.cmd in DPI_COMMANDS:
+        perf = state["profiles"][str(state["active_profile"])]["performance"]
+        return f"{perf['stages'][perf['stage'] - 1]['dpi']} DPI" if a.cmd.startswith("dpi") else a.cmd.replace("-", " ").title()
+    return a.cmd
+
+
+def record_owner(a, client, effect_was_running):
+    """After a successful command: note who now holds the areas it changed."""
+    areas = []
+    if a.cmd in LIGHTING_COMMANDS or a.cmd in ("live", "live-stop") or (a.cmd == "calibrate" and a.action == "show"):
+        areas.append("lighting")
+    if a.cmd == "brightness" and not effect_was_running:  # dimming a running effect leaves it with its owner
+        areas.append("lighting")
+    if a.cmd in DPI_COMMANDS:
+        areas.append("dpi")
+    if a.cmd == "profile":
+        areas.append("profile")
+    if a.cmd in ("bind", "unbind"):
+        areas.append("buttons")
+    if not areas:
+        return
+    state = load_state()
+    owners = state.setdefault("owners", {})
+    for area in areas:
+        owners[area] = {"client": client, "what": _what(a, state), "at": time.time()}
+    if a.cmd == "live" and state.get("live"):
+        state["live"]["client"] = client
+    save_state(state)
+
+
+_core = {"at": 0.0, "running": False}
+
+
+def core_running():
+    """Is Glorious Core open? It can overwrite settings, so interfaces warn about it. Checked at most every 5 s."""
+    if time.time() - _core["at"] > 5:
+        import subprocess
+        try:
+            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Glorious Core.exe", "/FO", "CSV", "/NH"],
+                                 capture_output=True, text=True, timeout=5, creationflags=0x08000000).stdout
+            _core["running"] = "Glorious Core.exe" in out
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _core["at"] = time.time()
+    return _core["running"]
+
+
 # ---------------------------------------------------------------- background service
 #
 # One background process (the "service") owns the mouse and runs live effects. Every interface (the command line,
@@ -1325,7 +1400,7 @@ def _startup_found(mouse, engine, resume):
 # stops an effect, and two interfaces never fight over the mouse. The service starts on demand, or with Windows if
 # the user turns that on.
 
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 # Clients restart a service that runs different code: the version for the packaged app, the file time from source.
 CODE_STAMP = APP_VERSION if FROZEN else f"src-{os.path.getmtime(os.path.abspath(__file__)):.0f}"
 KEY_PATH = os.path.join(DATA_DIR, "service.key")  # shared secret: only this user's copies can connect
@@ -1437,8 +1512,9 @@ def service():
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         startup(mouse, engine, wait=True)
     stopping = threading.Event()
+    watch = {"baseline": None}
 
-    def execute(args):
+    def execute(args, client):
         ok, err, result = True, None, None
         captured = io.StringIO()
         try:
@@ -1446,7 +1522,11 @@ def service():
                 with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
                     try:
                         with COMMAND_LOCK:
-                            result = run(parser.parse_args(args), mouse, engine)
+                            a = parser.parse_args(args)
+                            was_running = engine.running
+                            result = run(a, mouse, engine)
+                            record_owner(a, client, was_running)
+                            watch["baseline"] = None  # our own change: don't report it as an outside one
                     except SystemExit as e:
                         if e.code not in (0, None):
                             ok, err = False, str(e.code) if not isinstance(e.code, int) else captured.getvalue().strip()
@@ -1460,7 +1540,41 @@ def service():
         except Exception:
             state = None
         return {"ok": ok, "error": err, "result": result, "output": captured.getvalue(), "live_running": engine.running,
-                "device": device_info(mouse), "state": state}
+                "device": device_info(mouse), "core_running": core_running(), "state": state}
+
+    def watch_mouse():
+        """Notice changes made outside GloryMouseUnlock (Glorious Core, the mouse's own DPI button) by reading the
+        mouse's saved settings every few seconds (read only), and record them as an outside owner."""
+        while not stopping.wait(3.0):
+            dev = mouse.device
+            if not dev or not dev.get("readback") or not COMMAND_LOCK.acquire(blocking=False):
+                continue
+            try:
+                prof = mouse.read(CMD_READ_STATUS)[2]
+                if prof not in (1, 2, 3):
+                    continue
+                seen = (prof, bytes(mouse.read(CMD_READ_LIGHTING, prof)[3:46]),
+                        bytes(mouse.read(CMD_READ_PERFORMANCE, prof)[3:72]))
+                old, watch["baseline"] = watch["baseline"], seen
+                if old is None or old == seen:
+                    continue
+                state = load_state()
+                sync_from_mouse(state, mouse, full=True)
+                who = "Glorious Core" if core_running() else OUTSIDE
+                changed = [area for area, i in (("profile", 0), ("lighting", 1), ("dpi", 2)) if old[i] != seen[i]]
+                state = load_state()
+                owners = state.setdefault("owners", {})
+                where = "in Glorious Core" if who == "Glorious Core" else "on the mouse or by another program"
+                for area in changed:
+                    owners[area] = {"client": who, "what": "changed " + where, "at": time.time()}
+                save_state(state)
+                log(f"outside change: {', '.join(changed)} ({who})")
+            except (SystemExit, Exception):
+                pass  # unplugged mid-read and the like: try again next time
+            finally:
+                COMMAND_LOCK.release()
+
+    threading.Thread(target=watch_mouse, daemon=True).start()
 
     def handle(conn):
         try:
@@ -1474,7 +1588,7 @@ def service():
                     service_call({"ping": True}, timeout=1)  # wakes accept() below
                     return
                 else:
-                    conn.send(execute([str(x) for x in req.get("args", [])]))
+                    conn.send(execute([str(x) for x in req.get("args", [])], str(req.get("client") or "unknown")))
         except (EOFError, OSError):
             pass
         finally:
@@ -1521,9 +1635,10 @@ def serve():
             req = json.loads(line)
             req_id, args = req.get("id"), [str(x) for x in req.get("args", [])]
             args = [] if args == ["state"] else ["-q", *args]
-            reply = service_call({"args": args})
+            client = str(req.get("client") or "Stream Deck")
+            reply = service_call({"args": args, "client": client})
             if reply is None and ensure_service():  # the service was stopped or restarted: try once more
-                reply = service_call({"args": args})
+                reply = service_call({"args": args, "client": client})
             if reply is None:
                 reply = {"ok": False, "error": "the GloryMouseUnlock service isn't running", "state": None}
         except Exception as e:
@@ -1594,7 +1709,7 @@ def main():
             if running or a.cmd == "live":
                 if not ensure_service():
                     raise SystemExit("could not start the GloryMouseUnlock service")
-                r = service_call({"args": sys.argv[1:]})
+                r = service_call({"args": sys.argv[1:], "client": "command line"})
                 if r is None:
                     raise SystemExit("the GloryMouseUnlock service stopped")
                 if r.get("output"):
@@ -1603,6 +1718,7 @@ def main():
                     raise SystemExit(r["error"])
                 return
         run(a)
+        record_owner(a, "command line", False)
     except SystemExit as e:
         if e.code not in (0, None) and not isinstance(e.code, int):
             log(str(e.code))

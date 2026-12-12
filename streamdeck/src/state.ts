@@ -4,8 +4,18 @@ export type Lighting = { effect: string; colors: string[]; speed: number; bright
 export type Stage = { dpi: number; color: string };
 export type Performance = { stages: Stage[]; stage: number; polling: number; lod: number; debounce: number; motion_sync: boolean };
 export type Profile = { lighting: Lighting; performance: Performance; bindings: Record<string, string> };
-export type Live = { name: string; color: string; speed: number; brightness: number; fps?: number };
-export type MouseState = { active_profile: number; profiles: Record<string, Profile>; live?: Live | null };
+/** client: which interface started the effect ("Stream Deck", "GloryMouseUnlock app", ...): the "live flag". */
+export type Live = { name: string; color: string; speed: number; brightness: number; fps?: number; client?: string };
+export type Owner = { client: string; what: string; at: number };
+export type MouseState = {
+	active_profile: number;
+	profiles: Record<string, Profile>;
+	live?: Live | null;
+	owners?: Partial<Record<"lighting" | "dpi" | "profile" | "buttons", Owner>>;
+};
+
+/** How this plugin names itself to the GloryMouseUnlock service. Must match the default in o2mini.py's serve. */
+export const CLIENT = "Stream Deck";
 
 export const LIVE_EFFECTS = ["fire", "candle", "waterfall", "ocean", "twinkle", "heartbeat"] as const;
 

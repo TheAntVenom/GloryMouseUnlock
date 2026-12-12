@@ -13,7 +13,7 @@ import streamDeck, {
 } from "@elgato/streamdeck";
 
 import { getState, send, sendLatest, startBridge, subscribe, type Reply } from "./bridge";
-import { activeProfile, clampPct, COLORLESS, currentBrightness, currentDpi, EFFECTS, LIVE_EFFECTS, normHex, type MouseState } from "./state";
+import { activeProfile, clampPct, CLIENT, COLORLESS, currentBrightness, currentDpi, EFFECTS, LIVE_EFFECTS, normHex, type MouseState } from "./state";
 import { brightnessImage, colorImage, dpiImage, liveImage, profileImage } from "./images";
 
 type AnyAction<T extends JsonObject> = DialAction<T> | KeyAction<T>;
@@ -135,9 +135,13 @@ function liveArgs(s: LiveSettings): string[] {
 		"--speed", String(clampPct(s.speed, 50)), "--brightness", String(clampPct(s.brightness, 100))];
 }
 
+/**
+ * On only while the Stream Deck holds the live flag and the mouse runs this button's effect. If the app (or anything
+ * else) takes the lighting, the button shows off; pressing it then reclaims the flag and restarts the effect.
+ */
 function liveMatches(s: LiveSettings, state: MouseState | null): boolean {
 	const l = state?.live;
-	return !!l && l.name === liveName(s) && normHex(l.color, "") === normHex(s.color, "ff5a00");
+	return !!l && (l.client ?? CLIENT) === CLIENT && l.name === liveName(s) && normHex(l.color, "") === normHex(s.color, "ff5a00");
 }
 
 @action({ UUID: "com.antvenom.o2mini.live" })
