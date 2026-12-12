@@ -34,13 +34,13 @@ Made for the **Glorious Model O2 Mini (wired)**. The wired Model O2 and Model D2
 - **Profiles:** switch between the mouse's 3 onboard profiles.
 - **Reads your mouse:** on start it reads what's actually saved on the mouse, so it shows your real settings.
 
-<img src="docs/app.png" width="380" alt="The GloryMouseUnlock app's Lighting tab: effect, colors, brightness, speed and lights-off timer for a Glorious mouse"> <img src="docs/app-buttons.png" width="380" alt="The Buttons tab: remapping a Glorious mouse's buttons to keys, macros, websites and DPI shift">
+![The GloryMouseUnlock app: lighting, button remapping, macros, DPI and profiles for a Glorious mouse, all on one screen](docs/app.png)
 
 Three ways to use it, all sharing the same settings:
 
 | | |
 |---|---|
-| **Desktop app** | `GloryMouseUnlock.exe`: a small window that follows your Windows light or dark setting. |
+| **Desktop app** | `GloryMouseUnlock.exe`: everything on one screen, following your Windows light or dark setting. |
 | **Stream Deck plugin** | buttons and dials for color, live effects (including your own), brightness, DPI and profiles. |
 | **Command line** | `gmu.exe`: for scripts, hotkeys (AutoHotkey etc.) or anything else. |
 
@@ -55,7 +55,7 @@ effects are plain settings, never code, and every value is checked when one is l
 
 ## Make your own RGB effects
 
-Click **Effects creator…** in the app, or run `gmu creator`. The creator opens in your browser.
+Click **Open the effects creator** in the app, or run `gmu creator`. The creator opens in your browser.
 
 1. Pick a starting point from **Open an effect**, try **Surprise me**, or start from a blank effect.
 2. Click **Show on mouse** to see every change on the mouse as you make it.
@@ -94,6 +94,8 @@ someone checks those mice's firmware the same way. If you have one of these mice
 
 ## Install
 
+For Windows 10 and 11. There's nothing else to install.
+
 1. Download `GloryMouseUnlock-windows.zip` (and the `.streamDeckPlugin` if you use a Stream Deck) from the
    [releases page](../../releases/latest).
 2. Unzip the `GloryMouseUnlock` folder anywhere you like (for example `C:\Program Files\GloryMouseUnlock`) and run
@@ -117,11 +119,18 @@ Python 3.10 or newer on Windows:
 ```
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python gui.py            # desktop app
 .venv\Scripts\python o2mini.py --help  # command line
 ```
 
 Settings are kept next to the script when running from source.
+
+The desktop app is built with the C# compiler that comes with Windows, and can run on top of the source:
+
+```
+powershell -ExecutionPolicy Bypass -File window\build.ps1 -Out GloryMouseUnlock-dev.exe
+set GMU_PROGRAM=%CD%\.venv\Scripts\python.exe^|%CD%\o2mini.py
+GloryMouseUnlock-dev.exe
+```
 
 ### Building the release
 
@@ -142,7 +151,8 @@ instead of the installed app.
 | `macros.py` | macros: how they're written, and how the mouse stores them |
 | `effects.py` | the layer engine behind custom effects, and the saved-effects library |
 | `creator.py`, `creator.html` | the effects creator: a small local web server, and its page |
-| `gui.py` | the desktop app (a thin window over `o2mini.py`) |
+| `window.py` | what the desktop app shows and sends, in words |
+| `window/` | the desktop app's window (C# and WPF; it only draws, and talks to `gmu window`) |
 | `streamdeck/` | the Stream Deck plugin (TypeScript; a thin interface over `serve`) |
 | `demo.py` | a 25-second light show, for showing it off |
 | `PROTOCOL.md` | the USB protocol and firmware notes |

@@ -12,7 +12,7 @@ if (Test-Path $Dest) { Remove-Item -Recurse -Force $Dest }  # stops here if the 
 $common = @("--noconfirm", "--onefile", "--distpath", $out, "--workpath", "build", "--specpath", "build",
             "--exclude-module", "capstone", "--add-data", "$PSScriptRoot\creator.html;.", "--log-level", "WARN")
 & $py -m PyInstaller @common --console --name gmu o2mini.py
-& $py -m PyInstaller @common --windowed --name GloryMouseUnlock gui.py
+.\window\build.ps1 -Out "$out\GloryMouseUnlock.exe"
 
 Push-Location streamdeck
 if (-not (Test-Path node_modules)) { npm ci }

@@ -20,7 +20,7 @@ DPI / performance
   dpi 800                select the stage with 800 DPI, or set the current stage to 800
   dpi-stage 3            select stage 3
   dpi-next / dpi-prev    step through stages
-  dpi-stages 400 800 1600 3200      replace the stage list (1-6 stages)
+  dpi-stages 400 800 1600 3200      replace the stage list (1-6 stages; 800:26b4ff also sets its colour)
   polling 1000           125 / 250 / 500 / 1000 Hz
   dpi-color 3 00ff00     colour of the DPI light for stage 3
   lod 1|2                lift-off distance
@@ -1012,6 +1012,12 @@ def dpi_value(v):
     return round(v / DPI_STEP) * DPI_STEP
 
 
+def stage_value(v):
+    """800 or 800:26b4ff -> (dpi, colour or None)"""
+    dpi, _, color = v.partition(":")
+    return dpi_value(dpi), hex_color(color) if color else None
+
+
 def lights_off_value(v):
     if v.lower() in ("never", "off", "0"):
         return 0
@@ -1037,7 +1043,8 @@ def build_parser():
     p = s("profile"); p.add_argument("index", type=int, choices=(1, 2, 3))
     p = s("dpi"); p.add_argument("value", type=dpi_value)
     p = s("dpi-stage"); p.add_argument("index", type=int, choices=range(1, MAX_STAGES + 1))
-    p = s("dpi-stages"); p.add_argument("values", type=dpi_value, nargs="+")
+    p = s("dpi-stages"); p.add_argument("values", type=stage_value, nargs="+", metavar="DPI[:RRGGBB]")
+    p.add_argument("--stage", type=int, choices=range(1, MAX_STAGES + 1), help="the stage to use")
     p = s("polling"); p.add_argument("hz", type=int, choices=sorted(POLLING))
     p = s("lod"); p.add_argument("value", type=int, choices=(1, 2))
     p = s("debounce"); p.add_argument("value", type=int, choices=range(0, MAX_DEBOUNCE + 1), metavar=f"0-{MAX_DEBOUNCE}")
@@ -1426,9 +1433,9 @@ def run(a, mouse=None, engine=None):
         elif a.cmd == "dpi-stages":
             if len(a.values) > MAX_STAGES:
                 raise SystemExit(f"at most {MAX_STAGES} stages")
-            old_colors = [s["color"] for s in stages] + STAGE_COLORS
-            perf["stages"] = [{"dpi": v, "color": old_colors[i]} for i, v in enumerate(a.values)]
-            perf["stage"] = min(perf["stage"], len(a.values))
+            old_colors = [s["color"] for s in stages] + STAGE_COLORS[len(stages):]
+            perf["stages"] = [{"dpi": v, "color": f"#{c.upper()}" if c else old_colors[i]} for i, (v, c) in enumerate(a.values)]
+            perf["stage"] = min(a.stage or perf["stage"], len(a.values))
         elif a.cmd == "dpi-color":
             if a.index > len(stages):
                 raise SystemExit(f"only {len(stages)} stages defined")
@@ -1686,7 +1693,7 @@ def core_running():
 # stops an effect, and two interfaces never fight over the mouse. The service starts on demand, or with Windows if
 # the user turns that on.
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 # Clients restart a service that runs different code: the version for the packaged app, the file time from source.
 CODE_STAMP = APP_VERSION if FROZEN else "src-%.0f" % max(
     os.path.getmtime(os.path.join(os.path.dirname(os.path.abspath(__file__)), f)) for f in ("o2mini.py", "effects.py", "creator.py", "macros.py"))
@@ -2050,6 +2057,10 @@ def main():
     cmd = sys.argv[1:2]
     if cmd == ["serve"]:
         serve()
+        return
+    if cmd == ["window"]:  # the desktop window's other half: see window.py
+        import window
+        window.serve()
         return
     if cmd == ["service"]:
         service()
