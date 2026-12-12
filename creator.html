@@ -47,6 +47,10 @@ section{padding:16px}
 .sl{display:grid;grid-template-columns:1fr auto;font-size:15px;margin-top:8px}
 .sl output{color:var(--dim);font-variant-numeric:tabular-nums}
 input[type=range]{grid-column:1/-1;width:100%;height:32px;margin:0;accent-color:var(--hot)}
+#shift{display:grid;grid-template-columns:1fr auto;gap:0 10px;align-items:center;margin-top:12px}#shift label{grid-column:1/-1}#hue0{min-height:36px;padding:0 10px;font-size:14px}
+#hue{grid-column:1;appearance:none;background:none;cursor:pointer}#hue:disabled{opacity:.4;cursor:default}
+#hue::-webkit-slider-runnable-track{height:14px;border-radius:7px;background:var(--rainbow)}#hue::-moz-range-track{height:14px;border-radius:7px;background:var(--rainbow)}
+#hue::-webkit-slider-thumb{appearance:none;width:22px;height:22px;margin-top:-4px;border-radius:50%;border:3px solid #fff;background:var(--now);box-shadow:0 0 0 1px #0008,0 1px 4px #0008}#hue::-moz-range-thumb{width:16px;height:16px;border-radius:50%;border:3px solid #fff;background:var(--now);box-shadow:0 0 0 1px #0008,0 1px 4px #0008}
 .sel2{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:center;margin-top:10px;font-size:15px}
 summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600;color:var(--dim)}summary::before{content:"+";width:18px}details[open]>summary::before{content:"–"}
 #grad{position:relative;height:34px;border-radius:8px;margin:14px 11px 24px;cursor:copy;touch-action:none}
@@ -75,6 +79,7 @@ dialog textarea{width:100%;height:200px;padding:10px;margin:12px 0;resize:vertic
 <main id="app">
 <section aria-label="Layers">
 <div class="bar"><h2 style="margin-right:auto">Layers</h2><button id="add" class="main">Add layer</button></div>
+<div id="shift"><label class="sl" for="hue">Shift all colors<output id="hueo"></output></label><input type="range" id="hue" min="-180" max="180" value="0"><button id="hue0">Reset</button></div>
 <p class="dim hint">The top layer is drawn last. Drag to reorder.</p>
 <ul id="layers"></ul>
 </section>
@@ -144,7 +149,7 @@ function clean(o){ // anything loaded from text or storage is checked field by f
   return l})}}
 const pack=()=>JSON.stringify(fx);
 const store=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch{return null}};
-function commit(){const s=pack();if(hist[hp]===s)return;hist.length=hp+1;hist.push(s);if(hist.length>80)hist.shift();hp=hist.length-1;store('fxdraft',s);btns()}
+function commit(){shiftSync();const s=pack();if(hist[hp]===s)return;hist.length=hp+1;hist.push(s);if(hist.length>80)hist.shift();hp=hist.length-1;store('fxdraft',s);btns()}
 function btns(){$('#undo').disabled=hp<1;$('#redo').disabled=hp>=hist.length-1;$('#add').disabled=fx.layers.length>=MAXL}
 function open(o,keep){const at=keep?fx.layers.findIndex(l=>l.id==sel):0;fx=clean(o);rt={};say('');sel=(fx.layers[clamp(at,0,fx.layers.length-1)]||{}).id;stopI=0;all();if(!keep)commit();btns()}
 const cur=()=>fx.layers.find(l=>l.id==sel),title=l=>l.name||M[l.motion].n,say=t=>$('#say').textContent=t;
@@ -197,6 +202,22 @@ function draw(dt){const out=LED.map(()=>[0,0,0]);
   if(l.id==sel&&l.motion=='paint'){const s=Math.floor(frac((r.ph-l.offset/100)/l.grid.length)*l.grid.length);for(const b of document.querySelectorAll('.paint button'))b.classList.toggle('now',b.dataset.s==s)}}
  out.forEach((c,i)=>{const q=c.map(v=>v*fx.bright/100),m=Math.max(...q)/255,f=m?q.map(v=>Math.round(v/m)):[0,0,0];for(const x of core[i])x.style.stroke=`rgb(${q.map(v=>Math.round(20+v*.922))})`;halo[i].forEach((s,j)=>{s.style.stopColor=`rgb(${f})`;s.style.stopOpacity=[.6,.2,0][j]*m})})}
 
+// ---- shift all colors: rewrites the colors themselves, so the program that draws them on the mouse needs nothing new.
+// Every shift starts from the colors as they were before the slider moved, so sliding back and forth never wears them down.
+let shiftFrom=[],shifted='',hue=0;
+const toHsv=c=>{const[r,g,b]=hex(c).map(v=>v/255),v=Math.max(r,g,b),d=v-Math.min(r,g,b);return[d?(v==r?(g-b)/d+6:v==g?(b-r)/d+2:(r-g)/d+4)*60%360:0,v?d/v:0,v]};
+const turnHue=(c,by)=>{const[h,s,v]=toHsv(c);return by&&s?'#'+[5,3,1].map(n=>{const k=(n+(h+by+360)/60)%6;return Math.round(255*v*(1-s*clamp(Math.min(k,4-k)))).toString(16).padStart(2,'0')}).join(''):c};
+const eachColor=f=>{for(const l of fx.layers){for(const s of l.stops)s.c=f(s.c);for(const g of l.grid)for(let i=0;i<7;i++)if(g[i])g[i]=f(g[i])}};
+const allColors=()=>{const a=[];eachColor(c=>(a.push(c),c));return a};
+// the effect's main hue: the average of the colors in use, strong ones counting most; null if they're all gray
+function mainHue(){let x=0,y=0,top=null,most=.02;for(const l of fx.layers)for(const c of l.motion=='paint'?l.grid.flat().filter(Boolean):l.cm=='one'?[l.stops[0].c]:l.stops.map(s=>s.c)){const[h,s,v]=toHsv(c),w=s*v,a=h*Math.PI/180;x+=w*Math.cos(a);y+=w*Math.sin(a);if(w>most){most=w;top=h}}
+ return top===null?null:Math.hypot(x,y)>.15?(Math.atan2(y,x)*180/Math.PI+360)%360:top}
+function shiftTo(v){hue=v;let i=0;eachColor(()=>turnHue(shiftFrom[i++],v));shifted=allColors().join();shiftText()}
+function shiftText(){$('#hueo').textContent=hue?(hue>0?'+':'−')+Math.abs(hue)+'°':'';$('#hue0').disabled=!hue;const m=+$('#hue').dataset.main;$('#hue').style.setProperty('--now',`hsl(${m+hue} 100% 50%)`);$('#hue').setAttribute('aria-valuetext',hue+' degrees')}
+// After any other color change, the colors as they are now become the new middle of the slider.
+function shiftSync(){const c=allColors();if(hue&&c.join()==shifted)return;shiftFrom=c;hue=0;const m=mainHue(),h=$('#hue');h.disabled=m===null;h.value=0;h.dataset.main=m??0;
+ h.style.setProperty('--rainbow',m===null?'var(--track)':`linear-gradient(90deg,${Array.from({length:13},(_,i)=>`hsl(${Math.round(m+180+i*30)} 100% 50%)`)})`);shiftText()}
+
 // ---- panels
 function lights(){const l=cur();leds.forEach((g,i)=>{const on=!!l&&!!l.where[i];g.classList.toggle('out',!on);g.setAttribute('aria-pressed',on);g.setAttribute('aria-label',LED[i]+' light')})}
 function list(){$('#layers').innerHTML=fx.layers.map((l,i)=>`<li data-id="${l.id}" draggable="true" class="${l.id==sel?'sel':''} ${l.on?'':'off'}"><div class="row"><button class="pick" id="p${l.id}" data-a="pick"><b>${esc(title(l))}</b><span class="dim">${M[l.motion].n}, ${BL[l.blend].toLowerCase()}</span><span class="dots" id="d${l.id}">${'<i></i>'.repeat(7)}</span></button><button class="sw" id="s${l.id}" data-a="on" role="switch" aria-checked="${l.on}" aria-label="Show ${esc(title(l))}"></button></div><div class="tools"><button data-a="up" id="u${l.id}" ${i?'':'disabled'}>Up</button><button data-a="down" id="w${l.id}" ${i<fx.layers.length-1?'':'disabled'}>Down</button><button data-a="dup" ${fx.layers.length>=MAXL?'disabled':''}>Copy</button><button data-a="del">Delete</button></div></li>`).join('')||'<li class="dim" style="padding:16px">No layers yet. Choose Add layer to start.</li>'}
@@ -215,7 +236,7 @@ ${m.dir&&!(l.motion=='hold'&&l.cm!='grad')?`<label class="sel2">Direction<select
 <div class="grp"><h3>How does it mix?</h3>${opts('blend',BL,l.blend)}<p class="dim hint">${BH[l.blend]}</p>${slid(l,'opacity')}</div>`;
  if(id)document.getElementById(id)?.focus({preventScroll:true})}
 function menu(){$('#presets').innerHTML='<option value="">Open an effect</option><option value="new">New blank effect</option><optgroup label="Starting points">'+Object.keys(PRE).map(k=>`<option value="p:${k}">${k}</option>`).join('')+'</optgroup>'+(Object.keys(saved).length?'<optgroup label="My effects">'+Object.keys(saved).map(k=>`<option value="s:${esc(k)}">${esc(k)}</option>`).join('')+'</optgroup>':'')}
-function all(){$('#name').value=fx.name;delBtn();$('#mb').value=fx.bright;$('#ms').value=fx.speed;outs();list();side();draw(0)}
+function all(){$('#name').value=fx.name;delBtn();$('#mb').value=fx.bright;$('#ms').value=fx.speed;outs();list();side();shiftSync();draw(0)}
 function outs(){$('#mbo').textContent=fx.bright+'%';$('#mso').textContent=fx.speed+'%';$('#play').textContent=playing?'Pause preview':'Play preview'}
 const redo=()=>{const id=document.activeElement?.id;list();side();if(id)document.getElementById(id)?.focus({preventScroll:true});draw(0);commit()};
 const move=(a,b)=>{if(b<0||b>=fx.layers.length)return;fx.layers.splice(b,0,fx.layers.splice(a,1)[0])};
@@ -252,6 +273,7 @@ S.addEventListener('focusin',S.onfocusin);
 S.onkeydown=e=>{if(e.target.closest('#grad')&&/^Arrow(Left|Right)$/.test(e.key)){e.preventDefault();const s=cur().stops[stopI];s.p=clamp(s.p+(e.key=='ArrowLeft'?-.02:.02));side();commit()}};
 const tog=e=>{const g=e.target.closest('.led'),l=cur();if(!g||!l)return;l.where[g.dataset.i]^=1;side();commit()};
 $('#mouse').onclick=tog;$('#mouse').onkeydown=e=>{if(e.key==' '||e.key=='Enter'){e.preventDefault();tog(e)}};
+$('#hue').oninput=e=>{shiftTo(+e.target.value);side()};$('#hue').onchange=commit;$('#hue0').onclick=()=>{$('#hue').value=0;shiftTo(0);side();commit();$('#hue').focus()};
 $('#mb').oninput=e=>{fx.bright=+e.target.value;outs()};$('#ms').oninput=e=>{fx.speed=+e.target.value;outs()};$('#mb').onchange=$('#ms').onchange=commit;
 $('#name').oninput=e=>{fx.name=e.target.value;delBtn()};$('#name').onchange=commit;
 $('#play').onclick=()=>{playing=!playing;outs()};

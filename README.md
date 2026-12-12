@@ -46,7 +46,8 @@ Click **Effects creator…** in the app, or run `gmu creator`. The creator opens
 2. Click **Show on mouse** to see every change on the mouse as you make it.
 3. Add layers. Each one answers four questions: what the light does, what colour it is, when it happens, and where
    it is. The top layer is drawn last, and can cover, brighten or tint the layers below.
-4. Name it and click **Save**. It then appears in the app's lighting menu as "Mine: …", in the Stream Deck's
+4. Want the same effect in another colour? Slide **Shift all colors** above the layers, then save it under a new name.
+5. Name it and click **Save**. It then appears in the app's lighting menu as "Mine: …", in the Stream Deck's
    **Mouse Live Effect** settings under **My effects**, and as `gmu play "My effect"`.
 
 | Motion | What it does |
