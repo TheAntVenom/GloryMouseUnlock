@@ -36,7 +36,8 @@ app (or `gmu autostart on`) and your effect comes back by itself after a restart
 puts the mouse's saved lighting back.
 
 The effects creator's page is served by that service to your own PC only (`127.0.0.1`), and needs a key only the app
-hands out. Shared effects are plain settings, never code, and every value is checked when one is loaded.
+hands out. It runs only while the creator is in use, and stops about 15 seconds after you close the page. Shared
+effects are plain settings, never code, and every value is checked when one is loaded.
 
 ## Make your own effects
 

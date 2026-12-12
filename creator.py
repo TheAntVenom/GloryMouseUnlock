@@ -1,5 +1,9 @@
 """The effects creator's local web server, run by the background service (open it with: gmu creator).
 
+It starts when the creator is opened and stops about 15 seconds after the last page is closed. An open page keeps one
+connection to it open (/api/hold), which the browser drops when the page goes away for any reason. Effects don't need
+the server; they keep playing in the service.
+
 creator.html is only an interface: it edits an effect and asks the service to play or save it.
 
 The server answers on 127.0.0.1 only. Everything except the page itself needs the key that comes after the # of the
@@ -9,6 +13,7 @@ import hashlib
 import hmac
 import json
 import os
+import select
 import sys
 import threading
 import time
@@ -22,6 +27,9 @@ CLIENT = "Effects creator"
 PORT = 47827  # tried first, so a page that's already open still works after the service restarts
 PAGE = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "creator.html")
 MAX_BODY = 256 * 1024
+CHECK_EVERY = 5.0  # seconds between checks for an open page; the limits below count checks
+FIRST_PAGE = 12    # time for the browser to open the first page
+NO_PAGES = 3       # time without any page before stopping: enough for a reload
 KEEP_AFTER = 1.0  # seconds without another change before an edit is remembered for the next start
 
 
@@ -33,6 +41,8 @@ class Creator:
         self.server = None
         self.lock = threading.Lock()
         self.timer = None
+        self.pages = 0  # connections held by open pages
+        self.wait = 0  # checks left before stopping while no page is open
         self.key = hmac.new(m._key(create=True), b"effects creator", hashlib.sha256).hexdigest()
 
     def url(self):
@@ -45,7 +55,42 @@ class Creator:
                 except OSError:  # something else uses that port: take any free one
                     self.server = Server(("127.0.0.1", 0), handler)
                 threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        return f"http://127.0.0.1:{self.server.server_address[1]}/#{self.key}"
+                threading.Thread(target=self._stop_when_unused, args=(self.server,), daemon=True).start()
+            self.wait = max(self.wait, FIRST_PAGE)
+            return f"http://127.0.0.1:{self.server.server_address[1]}/#{self.key}"
+
+    def _stop_when_unused(self, server):
+        # Counts checks rather than clock time, so waking the PC from sleep doesn't look like a long silence.
+        while True:
+            time.sleep(CHECK_EVERY)
+            with self.lock:
+                if self.server is not server:
+                    return
+                if self.pages:
+                    self.wait = NO_PAGES
+                    continue
+                self.wait -= 1
+                if self.wait <= 0:
+                    self._stop_server()
+                    return
+
+    def hold(self, sock, server):
+        """Wait until the page at the other end goes away, or the server stops."""
+        with self.lock:
+            self.pages += 1
+        try:
+            while self.server is server:
+                if select.select([sock], [], [], 2.0)[0]:
+                    return  # the browser closed the connection (a page never sends anything here)
+        finally:
+            with self.lock:
+                self.pages -= 1
+
+    def _stop_server(self):
+        server, self.server = self.server, None
+        if server:
+            server.shutdown()
+            server.server_close()
 
     def close(self):
         with self.lock:
@@ -53,9 +98,8 @@ class Creator:
         if timer:
             timer.cancel()
             self._keep()
-        if self.server:
-            self.server.shutdown()
-            self.server.server_close()
+        with self.lock:
+            self._stop_server()
 
     # ---- requests --------------------------------------------------------------------------------------------
     def playing(self):
@@ -155,6 +199,13 @@ class Handler(BaseHTTPRequestHandler):
         sent = self.headers.get("X-Key", "").encode("utf-8", "replace")
         if self.headers.get("Host") != host or not hmac.compare_digest(sent, self.creator.key.encode()):
             self.reply(403, {"error": "not allowed"})
+            return
+        if self.path == "/api/hold":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.creator.hold(self.connection, self.server)
             return
         try:
             req = {}

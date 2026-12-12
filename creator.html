@@ -293,16 +293,26 @@ $('#load').onclick=()=>{try{open(JSON.parse($('#code').value));$('#dlg').close()
 
 // ---- the mouse: the page sends settings, the program draws them. The preview follows the mouse's own timing.
 const KEY=location.hash.slice(1);let live=false,sent='',busy=false;
-async function api(path,body){try{const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'X-Key':KEY},body:body&&JSON.stringify(body)});const j=await r.json();return r.ok?j:{...j,error:j.error||'Something went wrong.'}}catch{return{error:"GloryMouseUnlock isn't running. Open the effects creator from the app again.",gone:true}}}
+async function api(path,body){try{const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'X-Key':KEY},body:body&&JSON.stringify(body)});const j=await r.json();return r.ok?j:{...j,error:j.error||'Something went wrong.'}}catch{return{error:"Not connected. Click Effects creator… in the GloryMouseUnlock app to connect again. Your work here is kept.",gone:true}}}
 const link=t=>{if($('#link').textContent!=t)$('#link').textContent=t};
 function setLive(on,msg){live=on;$('#live').textContent=on?'Stop on mouse':'Show on mouse';$('#live').classList.toggle('on',on);link(msg||(on?'Playing on your mouse. Changes show right away.':'Preview only. Choose Show on mouse to play this on your mouse.'))}
 function follow(r){if(!r.phases||!playing)return;for(const k in r.phases)rt[k]={ph:r.phases[k][0],cy:r.phases[k][1]}}
 $('#live').onclick=async()=>{const b=$('#live');b.disabled=true;sent=JSON.stringify(fx);const r=live?await api('stop',{}):await api('play',{effect:fx});b.disabled=false;follow(r);setLive(!!r.running,r.error)};
-setInterval(async()=>{if(!live||busy)return;const now=JSON.stringify(fx);if(now==sent)return;busy=true;sent=now;const r=await api('update',{effect:fx});busy=false;if(!live)return;if(r.error)setLive(false,r.error);else if(!r.running)setLive(false,r.note);else follow(r)},60);
-setInterval(async()=>{if(!live||busy||document.hidden)return;const r=await api('tick');if(!live)return;if(r.error)setLive(false,r.error);else if(!r.running)setLive(false,r.note);else follow(r)},1000);
-(async()=>{const r=await api('state');if(r.error){setLive(false,r.gone?r.error:'This address is missing its key. Open the effects creator from the GloryMouseUnlock app.');$('#live').disabled=$('#save').disabled=true;menu();return}
- library(r.effects);if(r.running&&r.effect){open(r.effect);sent=JSON.stringify(fx);follow(r)}setLive(r.running);
- if(!r.device)link("No supported mouse found. Plug it in by cable.");else if(!r.device.live){link(`Live effects aren't available for the ${r.device.name} yet. You can still build and save effects.`);$('#live').disabled=true}})();
+setInterval(async()=>{if(!live||busy)return;const now=JSON.stringify(fx);if(now==sent)return;busy=true;sent=now;const r=await api('update',{effect:fx});busy=false;if(!live)return;if(r.error)r.gone?lost(r):setLive(false,r.error);else if(!r.running)setLive(false,r.note);else follow(r)},60);
+setInterval(async()=>{if(!live||busy||document.hidden)return;const r=await api('tick');if(!live)return;if(r.error)lost(r);else if(!r.running)setLive(false,r.note);else follow(r)},1000);
+let online=false;
+// The program's web server runs while a page holds a connection to it. Browsers allow only a few connections at once, so
+// the open tabs share one: whichever has the lock holds it, and another takes over when that tab closes.
+navigator.locks.request('hold',async()=>{for(;;){if(online){try{const r=await fetch('/api/hold',{headers:{'X-Key':KEY}}),d=r.body.getReader();while(!(await d.read()).done);}catch{}await callIn()}await new Promise(r=>setTimeout(r,1000))}});
+function lost(r){online=false;setLive(false,r.gone?r.error:'This address is missing its key. Open the effects creator from the GloryMouseUnlock app.');$('#live').disabled=$('#save').disabled=true}
+async function callIn(){if(!online)return connect();const r=await api('tick');if(r.error)lost(r)}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)callIn()});
+async function connect(first){const r=await api('state');if(r.error){lost(r);if(first)menu();return}
+ online=true;$('#live').disabled=$('#save').disabled=false;library(r.effects);const ids=e=>e.name+e.layers.map(l=>l.id);let mine=r.running&&r.effect;
+ if(mine&&first)open(r.effect);else if(mine&&ids(clean(r.effect))!=ids(fx))mine=false; // after a break, never replace what's open here
+ if(mine){sent=first?JSON.stringify(fx):'';follow(r)}setLive(!!mine);
+ if(!r.device)link("No supported mouse found. Plug it in by cable.");else if(!r.device.live){link(`Live effects aren't available for the ${r.device.name} yet. You can still build and save effects.`);$('#live').disabled=true}}
+connect(true);
 let first;try{first=clean(JSON.parse(store('fxdraft')))}catch{}
 open(first||{name:'Thunderstorm',layers:PRE.Thunderstorm()});requestAnimationFrame(frame);
 }</script></body></html>

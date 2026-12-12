@@ -1389,7 +1389,7 @@ def _what(a, state):
     if a.cmd == "play":
         return f"Live: {(state.get('live') or {}).get('title', 'custom effect')}"
     if a.cmd == "color":
-        return f"Colour #{a.rgb}"
+        return f"Color #{a.rgb}"
     if a.cmd == "effect":
         return f"Effect: {a.name}"
     if a.cmd == "off":
@@ -1397,7 +1397,7 @@ def _what(a, state):
     if a.cmd == "live-stop":
         return "Saved lighting"
     if a.cmd == "direct":
-        return f"Temporary colour #{a.rgb}"
+        return f"Temporary color #{a.rgb}"
     if a.cmd == "brightness":
         return f"Brightness {a.value}%"
     if a.cmd == "profile":
@@ -1456,7 +1456,7 @@ def core_running():
 # stops an effect, and two interfaces never fight over the mouse. The service starts on demand, or with Windows if
 # the user turns that on.
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 # Clients restart a service that runs different code: the version for the packaged app, the file time from source.
 CODE_STAMP = APP_VERSION if FROZEN else "src-%.0f" % max(
     os.path.getmtime(os.path.join(os.path.dirname(os.path.abspath(__file__)), f)) for f in ("o2mini.py", "effects.py", "creator.py"))
