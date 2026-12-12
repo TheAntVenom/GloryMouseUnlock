@@ -90,7 +90,7 @@ function start(): ChildProcessWithoutNullStreams | null {
 		try {
 			msg = JSON.parse(line);
 		} catch {
-			streamDeck.logger.warn(`o2mini: unexpected output: ${line}`);
+			streamDeck.logger.warn(`gmu: unexpected output: ${line}`);
 			return;
 		}
 		publish(msg.state);
@@ -100,7 +100,7 @@ function start(): ChildProcessWithoutNullStreams | null {
 			p.resolve(msg);
 		}
 	});
-	proc.stderr.on("data", (d) => streamDeck.logger.warn(`o2mini stderr: ${d}`));
+	proc.stderr.on("data", (d) => streamDeck.logger.warn(`gmu stderr: ${d}`));
 	const fail = (why: string) => {
 		if (child === proc) child = null;
 		for (const [id, p] of pending) {
@@ -109,17 +109,17 @@ function start(): ChildProcessWithoutNullStreams | null {
 		}
 	};
 	proc.on("error", (e) => {
-		streamDeck.logger.error(`o2mini: could not start ${found.cmd}: ${e.message}`);
+		streamDeck.logger.error(`gmu: could not start ${found.cmd}: ${e.message}`);
 		fail(e.message);
 	});
 	proc.on("exit", (code) => {
-		streamDeck.logger.warn(`o2mini: helper exited (${code})`);
+		streamDeck.logger.warn(`gmu: helper exited (${code})`);
 		fail(`helper exited (${code})`);
 	});
 	return proc;
 }
 
-/** Run one o2mini.py command, e.g. send(["dpi", "800"]). Commands run in order, one at a time. */
+/** Run one gmu command, e.g. send(["dpi", "800"]). Commands run in order, one at a time. */
 export function send(args: (string | number)[]): Promise<Reply> {
 	if (!child) child = start();
 	if (!child) return Promise.resolve({ ok: false, error: NOT_INSTALLED, state: null });
@@ -128,7 +128,7 @@ export function send(args: (string | number)[]): Promise<Reply> {
 		pending.set(id, { resolve });
 		child!.stdin.write(JSON.stringify({ id, args: args.map(String) }) + "\n");
 	}).then((r) => {
-		if (!r.ok) streamDeck.logger.error(`o2mini ${args.join(" ")}: ${r.error}`);
+		if (!r.ok) streamDeck.logger.error(`gmu ${args.join(" ")}: ${r.error}`);
 		return r;
 	});
 }

@@ -1,7 +1,7 @@
 # Draws the plugin's PNG icons (run with "npm run icons"). The live button pictures are drawn by the plugin
 # itself (src/images.ts); the key-*.png files are only what a button shows before the plugin draws it.
 Add-Type -AssemblyName System.Drawing
-$out = Join-Path $PSScriptRoot "..\com.antvenom.o2mini.sdPlugin\imgs"
+$out = Join-Path $PSScriptRoot "..\com.antvenom.glorymouseunlock.sdPlugin\imgs"
 New-Item -ItemType Directory -Force $out | Out-Null
 
 function New-Canvas([int]$size) {
@@ -108,7 +108,7 @@ $green = [System.Drawing.Color]::FromArgb(0x1f, 0x9d, 0x4c)
 $blue = [System.Drawing.Color]::FromArgb(0x26, 0xb4, 0xff)
 $amber = [System.Drawing.Color]::FromArgb(0xff, 0xbf, 0x00)
 $grey = [System.Drawing.Color]::FromArgb(0x3a, 0x3a, 0x3a)
-Save-Key 256 "plugin.png" "O2 MINI" "RGB" $green; Save-Key 512 "plugin@2x.png" "O2 MINI" "RGB" $green
+Save-Key 256 "plugin.png" "MOUSE" "RGB" $green; Save-Key 512 "plugin@2x.png" "MOUSE" "RGB" $green
 Save-ColorKey 72 "key-color.png"; Save-ColorKey 144 "key-color@2x.png"
 $orange = [System.Drawing.Color]::FromArgb(0xff, 0x5a, 0x00)
 Save-Key 72 "key-live.png" "LIVE" "FIRE" $orange; Save-Key 144 "key-live@2x.png" "LIVE" "FIRE" $orange

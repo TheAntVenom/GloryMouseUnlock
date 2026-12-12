@@ -69,7 +69,7 @@ function colorArgs(s: ColorSettings): string[] {
 	return args;
 }
 
-@action({ UUID: "com.antvenom.o2mini.color" })
+@action({ UUID: "com.antvenom.glorymouseunlock.color" })
 class ColorAction extends MouseAction<ColorSettings> {
 	override async onKeyDown(ev: KeyDownEvent<ColorSettings>): Promise<void> {
 		await this.run(ev.action, colorArgs(ev.payload.settings));
@@ -154,7 +154,7 @@ function liveMatches(s: LiveSettings, state: MouseState | null): boolean {
 	return !!l && (l.client ?? CLIENT) === CLIENT && l.name === liveName(s) && normHex(l.color, "") === normHex(s.color, "ff5a00");
 }
 
-@action({ UUID: "com.antvenom.o2mini.live" })
+@action({ UUID: "com.antvenom.glorymouseunlock.live" })
 class LiveAction extends MouseAction<LiveSettings> {
 	/** Effects saved in the effects creator; null until the app has answered. */
 	private saved: SavedEffect[] | null = null;
@@ -185,10 +185,9 @@ class LiveAction extends MouseAction<LiveSettings> {
 		}
 	}
 
-	/** Press: start this effect, or stop it (back to the saved lighting) if it's the one running. */
+	/** A press only ever applies the effect; the app leaves one that's already playing alone. */
 	override async onKeyDown(ev: KeyDownEvent<LiveSettings>): Promise<void> {
-		const s = ev.payload.settings;
-		await this.run(ev.action, liveMatches(s, getState()) ? ["live-stop"] : liveArgs(s));
+		await this.run(ev.action, liveArgs(ev.payload.settings));
 	}
 
 	override async onSendToPlugin(ev: SendToPluginEvent<JsonValue, LiveSettings>): Promise<void> {
@@ -222,7 +221,7 @@ class LiveAction extends MouseAction<LiveSettings> {
 
 type BrightnessSettings = { mode?: "set" | "up" | "down" | "toggle"; value?: number; step?: number };
 
-@action({ UUID: "com.antvenom.o2mini.brightness" })
+@action({ UUID: "com.antvenom.glorymouseunlock.brightness" })
 class BrightnessAction extends MouseAction<BrightnessSettings> {
 	/** Last brightness above zero, so "toggle" and a dial press can turn the lights back on. */
 	private lastOn = 100;
@@ -299,7 +298,7 @@ class BrightnessAction extends MouseAction<BrightnessSettings> {
 
 type DpiSettings = { mode?: "set" | "stage" | "next" | "prev"; value?: number; stage?: number };
 
-@action({ UUID: "com.antvenom.o2mini.dpi" })
+@action({ UUID: "com.antvenom.glorymouseunlock.dpi" })
 class DpiAction extends MouseAction<DpiSettings> {
 	private targetStage: number | null = null;
 	private targetAt = 0;
@@ -359,7 +358,7 @@ class DpiAction extends MouseAction<DpiSettings> {
 			const st = p?.stages[n - 1];
 			await a.setImage(dpiImage(`STAGE ${n}`, st ? String(st.dpi) : "-", st?.color ?? null, cur?.stage === n));
 		} else {
-			await a.setImage(dpiImage(mode === "next" ? "DPI â–²" : "DPI â–¼", cur ? String(cur.dpi) : "?", cur?.color ?? null, false));
+			await a.setImage(dpiImage(mode === "next" ? "DPI ▲" : "DPI ▼", cur ? String(cur.dpi) : "?", cur?.color ?? null, false));
 		}
 	}
 }
@@ -374,7 +373,7 @@ function dpiValue(v: unknown): number {
 
 type ProfileSettings = { profile?: number };
 
-@action({ UUID: "com.antvenom.o2mini.profile" })
+@action({ UUID: "com.antvenom.glorymouseunlock.profile" })
 class ProfileAction extends MouseAction<ProfileSettings> {
 	override async onKeyDown(ev: KeyDownEvent<ProfileSettings>): Promise<void> {
 		await this.run(ev.action, ["profile", profileOf(ev.payload.settings)]);

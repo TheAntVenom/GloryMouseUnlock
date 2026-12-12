@@ -1111,9 +1111,8 @@ def run_mouse_reads(a, state, mouse, engine):
             engine.stop(restore=True)
             return True, None
         engine.fps = a.fps
-        set_live(state, {"name": a.name, "color": a.color, "speed": a.speed, "brightness": a.brightness, "fps": a.fps,
-                         "owner": OWNER})
-        engine.start(eff)  # after set_live, so its takeover check sees its own entry
+        play_live(state, engine, {"name": a.name, "color": a.color, "speed": a.speed, "brightness": a.brightness,
+                                  "fps": a.fps, "owner": OWNER}, eff)
         return True, None
 
     if a.cmd == "play":
@@ -1125,8 +1124,7 @@ def run_mouse_reads(a, state, mouse, engine):
         except ValueError as e:
             raise SystemExit(f"can't play that effect: {e}")
         engine.fps = 30
-        set_live(state, custom_live(effect))
-        engine.start(effects.CustomEffect(effect, state.get("calibration")))
+        play_live(state, engine, custom_live(effect), effects.CustomEffect(effect, state.get("calibration")))
         return True, None
 
     if a.cmd == "live-stop":
@@ -1164,6 +1162,15 @@ def custom_live(effect, **extra):
 def set_live(state, live):
     state["live"] = live
     save_state(state)
+
+
+def play_live(state, engine, live, effect):
+    """Play a live effect. One that's already playing with the same settings carries on instead of starting over."""
+    was = state.get("live") or {}
+    same = engine.running and all(was.get(k) == v for k, v in live.items())
+    set_live(state, live)
+    if not same:
+        engine.start(effect)  # after set_live, so its takeover check sees its own entry
 
 
 def run(a, mouse=None, engine=None):
@@ -1456,7 +1463,7 @@ def core_running():
 # stops an effect, and two interfaces never fight over the mouse. The service starts on demand, or with Windows if
 # the user turns that on.
 
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 # Clients restart a service that runs different code: the version for the packaged app, the file time from source.
 CODE_STAMP = APP_VERSION if FROZEN else "src-%.0f" % max(
     os.path.getmtime(os.path.join(os.path.dirname(os.path.abspath(__file__)), f)) for f in ("o2mini.py", "effects.py", "creator.py"))

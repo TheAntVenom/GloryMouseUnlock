@@ -1,8 +1,8 @@
 {
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
-  "UUID": "com.antvenom.o2mini",
+  "UUID": "com.antvenom.glorymouseunlock",
   "Name": "GloryMouseUnlock",
-  "Version": "1.0.0.5",
+  "Version": "1.0.0.7",
   "Author": "AntVenom",
   "Description": "Lighting, live effects, DPI and profiles for Glorious mice, without Glorious Core. Needs the GloryMouseUnlock app.",
   "Category": "GloryMouseUnlock",
@@ -24,7 +24,7 @@
   },
   "Actions": [
     {
-      "UUID": "com.antvenom.o2mini.color",
+      "UUID": "com.antvenom.glorymouseunlock.color",
       "Name": "Mouse Color",
       "Tooltip": "Sets the mouse's lighting colour, effect and brightness.",
       "Icon": "imgs/action-color",
@@ -41,9 +41,9 @@
       ]
     },
     {
-      "UUID": "com.antvenom.o2mini.live",
+      "UUID": "com.antvenom.glorymouseunlock.live",
       "Name": "Mouse Live Effect",
-      "Tooltip": "Fire, candlelight, waterfall and more in any colour, or your own effects from the effects creator. Press again to stop.",
+      "Tooltip": "Fire, candlelight, waterfall and more in any colour, or your own effects from the effects creator.",
       "Icon": "imgs/action-live",
       "PropertyInspectorPath": "ui/live.html",
       "Controllers": [
@@ -58,7 +58,7 @@
       ]
     },
     {
-      "UUID": "com.antvenom.o2mini.brightness",
+      "UUID": "com.antvenom.glorymouseunlock.brightness",
       "Name": "Mouse Brightness",
       "Tooltip": "Sets, raises or lowers the mouse's lighting brightness. On a dial: turn to adjust, press for on/off.",
       "Icon": "imgs/action-brightness",
@@ -83,7 +83,7 @@
       ]
     },
     {
-      "UUID": "com.antvenom.o2mini.dpi",
+      "UUID": "com.antvenom.glorymouseunlock.dpi",
       "Name": "Mouse DPI",
       "Tooltip": "Sets the mouse's DPI, or steps through its DPI stages. On a dial: turn to change stage.",
       "Icon": "imgs/action-dpi",
@@ -108,7 +108,7 @@
       ]
     },
     {
-      "UUID": "com.antvenom.o2mini.profile",
+      "UUID": "com.antvenom.glorymouseunlock.profile",
       "Name": "Mouse Profile",
       "Tooltip": "Switches the mouse to onboard profile 1, 2 or 3.",
       "Icon": "imgs/action-profile",

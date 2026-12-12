@@ -2,7 +2,7 @@ import { build } from "esbuild";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 
-const binDir = "com.antvenom.o2mini.sdPlugin/bin";
+const binDir = "com.antvenom.glorymouseunlock.sdPlugin/bin";
 mkdirSync(binDir, { recursive: true });
 
 // Release build (`node build.mjs --release`): the plugin uses the separately installed app.

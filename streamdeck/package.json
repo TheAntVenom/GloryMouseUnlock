@@ -1,14 +1,14 @@
 ﻿{
-  "name": "o2mini-streamdeck",
+  "name": "glorymouseunlock-streamdeck",
   "version": "1.0.0",
   "private": true,
-  "description": "Stream Deck plugin: colour, brightness, DPI and profile control for the Glorious Model O2 Mini (wired).",
+  "description": "Stream Deck plugin for GloryMouseUnlock: lighting, live effects, DPI and profiles for Glorious mice.",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
     "icons": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/make-icons.ps1",
-    "pack": "streamdeck pack com.antvenom.o2mini.sdPlugin --output dist --force"
+    "pack": "streamdeck pack com.antvenom.glorymouseunlock.sdPlugin --output dist --force && node -e \"fs.renameSync('dist/com.antvenom.glorymouseunlock.streamDeckPlugin','dist/GloryMouseUnlock.streamDeckPlugin')\""
   },
   "dependencies": {
     "@elgato/streamdeck": "1.4.1"

@@ -145,6 +145,9 @@ class Creator:
 
     def _keep(self):
         """Remember the edited effect, so it comes back as it is now after a restart."""
+        with self.lock:
+            if self.timer is threading.current_thread():
+                self.timer = None  # done: close() must not do this again later and claim an effect someone else started
         with m.COMMAND_LOCK:
             e = self.playing()
             state = m.load_state()

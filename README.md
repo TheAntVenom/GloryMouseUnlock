@@ -101,6 +101,9 @@ someone checks those mice's firmware the same way. If you have one of these mice
 **Updating:** quit Stream Deck, close the app and run `gmu service-stop`. Then replace the `GloryMouseUnlock` folder,
 open the app, and install the new plugin if you use one. Your settings and saved effects are kept.
 
+**Stream Deck plugin older than 1.0.0.7?** Its buttons need moving to the new plugin once, which takes a minute:
+[how to move them](streamdeck/README.md#coming-from-a-version-before-1007).
+
 Close Glorious Core while using GloryMouseUnlock, or the two will fight over the mouse. Your settings and saved
 effects live in `%APPDATA%\GloryMouseUnlock`.
 

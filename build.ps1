@@ -17,9 +17,9 @@ $common = @("--noconfirm", "--onefile", "--distpath", $out, "--workpath", "build
 Push-Location streamdeck
 if (-not (Test-Path node_modules)) { npm ci }
 node build.mjs --release
-npx streamdeck pack com.antvenom.o2mini.sdPlugin --output dist --force
+npm run -s pack
 Pop-Location
-Copy-Item streamdeck\dist\com.antvenom.o2mini.streamDeckPlugin $Dest\GloryMouseUnlock.streamDeckPlugin
+Copy-Item streamdeck\dist\GloryMouseUnlock.streamDeckPlugin $Dest
 
 Compress-Archive -Path $out -DestinationPath $Dest\GloryMouseUnlock-windows.zip -Force
 Get-ChildItem $Dest -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName).Hash, $_.Name } |
