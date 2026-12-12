@@ -28,7 +28,9 @@ usually the onboard profile (1–3).
 | `07 02 PP ...` | Lighting | see below |
 | `07 03 PP ...` | Button bindings | 36 bytes at offset 8, 4 bytes per button (button id × 4) |
 | `07 04 PP ...` | Performance | offset 3: dpiIndex+1, stageCount, LOD, debounce, polling(1=125,2=250,3=500,4=1000), motionSync; DPI stages at offset 16 + 8·i: DPI/50 (u16 BE), R, G, B |
-| `07 05 NN ...` | Macro NN | 256 bytes; count at 8, then (delayHi, delayLo, key) triplets from 9 |
+| `07 05 NN ...` | Macro NN (0–5) | 264-byte report; see [Macros](#macros-07-05) |
+| `07 06 NN` | Lights off after NN minutes without use | 1–254; FF = never. Core never sends it. See below |
+| `07 01 FF` | Factory reset | the mouse rewrites lighting, performance and bindings of all 3 profiles; macros stay |
 
 ### Lighting (`07 02`)
 
@@ -73,8 +75,27 @@ Button ids: left 0, right 1, middle 2, back 3, forward 4, DPI 5, wheel up 6, whe
 | `66 FF lo hi` | DPI function: 1 stage up, 2 stage down, 3 cycle up, 4 cycle down, 5 DPI shift (lo/hi = DPI/50, little-endian) |
 | `02 MM KK 00` | Keystroke: MM modifier bits (1 Ctrl, 2 Shift, 4 Alt, 8 Win), KK = HID key usage |
 | `03 lo hi 00` | Consumer/media usage (e.g. CD = play/pause) |
-| `1F+n MM` | Macro n (mode 01 once, E0 repeat while held, E1 toggle) |
-| `04 01` | "Tell the host": the mouse sends `04 F7 …` and Core launches a program |
+| `20+n MM` | Macro n, counted from 0 (mode 01 once, 02–DF that many times, E0 repeat while held, E1 toggle) |
+| `04 01` | "Tell the host": the mouse only reports `04 F7 80+(id>>4) id&0F` on press and `04 F7 00 …` on release. Core uses it to launch programs, and so do our `open:` buttons |
+
+### Macros (`07 05`)
+
+From offset 8: the number of steps, then 3 bytes per step: `delayHi delayLo key`. The delay (15 bits, taken to be ms)
+comes *after* the step, and the top bit of `delayHi` means "press" (clear = release). Keys: HID usages below B7,
+E0–E7 modifiers, B7–BB left/right/middle/back/forward, C0/C1 wheel up/down. About 84 steps fit.
+
+Two things in the firmware to be careful with:
+
+- **Only 0–5 are valid for NN.** There's RAM for six macros and no bounds check: 6 or more would overwrite other
+  memory. The same goes for macro bindings above 25.
+- **One step count is shared by all six.** It's set whenever a macro is loaded, not when one is played, so after a
+  restart all macros use the count of the last one. The tool therefore always writes all six with the same count and
+  fills the shorter ones up with steps that do nothing.
+
+### Lights off when idle (`07 06`)
+
+NN × 60,000 ms. It's kept with the performance settings of the active profile and can be read back at offset 9 of
+`07 84 PP`. `07 04` ignores its own byte 9 and stores the value in use.
 
 ### Getting settings back (found in the firmware; Core never uses it for this mouse)
 
@@ -89,6 +110,10 @@ EEPROM into the reply. Bytes 0–2 are `07 8x PP`, and the rest has the same lay
 | `07 85 NN` | macro NN (from offset 8) |
 | `07 86 xx` | performance block plus VID/PID/firmware version |
 | `07 81` | clears the reply buffer and reports the active profile in byte 2 |
+
+The mouse fills the reply in the background: until it's done, GET_FEATURE returns the previous reply or an empty one.
+A macro takes longer than the 30 ms that's enough for the others, so check byte 2 and, for macros, that the step count
+isn't 0.
 
 Verified on the mouse: `07 82 01` returned the saved profile 1 lighting.
 
@@ -116,12 +141,15 @@ sent to the bootloader, and the updater was never run.
 - **Commands to never send:** `07 30` (reboots into the firmware-update bootloader), `07 26` (writes the MCU's
   internal flash at 0x08006100), `07 25` (writes sensor registers), `07 88` (special sensor path in the USB
   interrupt).
-- Other commands seen: `07 06 B` (sets a byte at `+6`, probably brightness or LED-related), `07 09 V`,
-  `07 24 V`, `07 11` (sets a flag), `07 27` (reads the internal-flash block), `07 28` (does nothing).
+- Other commands seen: `07 11` (next lighting effect, like the mouse's own button combination), `07 09 V` (internal
+  timing, not a setting), `07 24 V` (stores a byte nothing reads), `07 27` (reads the internal-flash block),
+  `07 28` (does nothing).
 
 ## Status
 
 - [x] Lighting: confirmed on the mouse (red → green).
 - [x] DPI: confirmed on the mouse (stage 1 = 400 DPI, then back to stage 5).
 - [x] Bindings: confirmed (re-sent PgDn/PgUp/F3 bindings still work after the packet).
-- [ ] Macros (`07 05`) not implemented in the tool yet.
+- [x] Macros (`07 05`): confirmed, including timing and all play modes.
+- [ ] Lights-off time (`07 06`), factory reset (`07 01 FF`) and `04 01` buttons: implemented from the firmware, tested with
+  a simulated mouse only so far.

@@ -24,14 +24,17 @@ Made for the **Glorious Model O2 Mini (wired)**. The wired Model O2 and Model D2
 - **Effects creator:** build your own live effects from up to 16 layers (travel, chase, flash, sparkle, flicker, a
   step-by-step painter and more), each with its own colors, timing and blending. It opens in your browser, plays on
   the mouse as you edit, and lets you save effects or share them as text.
-- **DPI:** pick a stage, edit the stage list (up to 6), change the polling rate, lift-off distance, debounce and
-  motion sync.
-- **Buttons:** remap any button except left click to keys, key combos, media keys, mouse functions or DPI
-  functions (command line).
+- **DPI:** pick a stage, edit the stage list (up to 6) and each stage's light color, change the polling rate,
+  lift-off distance, debounce and motion sync.
+- **Buttons:** remap any button except left click to keys, key combos, media keys, mouse functions, DPI functions or
+  macros, or have it open a program or website.
+- **Macros:** record or write up to 6. They're stored on the mouse, so they play without any program running.
+- **Lights off when idle:** after as many minutes as you like. Glorious Core doesn't offer this one.
+- **Factory reset** of all the mouse's settings.
 - **Profiles:** switch between the mouse's 3 onboard profiles.
 - **Reads your mouse:** on start it reads what's actually saved on the mouse, so it shows your real settings.
 
-<img src="docs/app.png" width="380" alt="The GloryMouseUnlock app: lighting effect, color, brightness, DPI stages and polling rate for a Glorious mouse">
+<img src="docs/app.png" width="380" alt="The GloryMouseUnlock app's Lighting tab: effect, colors, brightness, speed and lights-off timer for a Glorious mouse"> <img src="docs/app-buttons.png" width="380" alt="The Buttons tab: remapping a Glorious mouse's buttons to keys, macros, websites and DPI shift">
 
 Three ways to use it, all sharing the same settings:
 
@@ -80,8 +83,8 @@ can't make the left and right sides differ. **Share** turns an effect into text 
 
 | Mouse | Status |
 |---|---|
-| Glorious Model O2 Mini (wired) | **Tested.** Everything works. |
-| Glorious Model O2 (wired) | Should work, **untested.** Settings, DPI and buttons only; live effects and reading settings back are switched off. |
+| Glorious Model O2 Mini (wired) | **Tested** with firmware 5017. Macros, the lights-off timer and factory reset only work with that version. |
+| Glorious Model O2 (wired) | Should work, **untested.** Lighting, DPI and buttons only: no macros, live effects or reading settings back. |
 | Glorious Model D2 (wired) | Should work, **untested.** Same as the Model O2. |
 | Wireless models, Pro series, Model I / I2, O3 / D3, Model O Eternal | Not supported yet: they use different protocols. |
 
@@ -136,6 +139,7 @@ instead of the installed app.
 | Path | What it is |
 |---|---|
 | `o2mini.py` | everything that talks to the mouse: protocol, safety allow-list, effects, command line, and the `serve` mode the plugin uses |
+| `macros.py` | macros: how they're written, and how the mouse stores them |
 | `effects.py` | the layer engine behind custom effects, and the saved-effects library |
 | `creator.py`, `creator.html` | the effects creator: a small local web server, and its page |
 | `gui.py` | the desktop app (a thin window over `o2mini.py`) |
@@ -163,6 +167,10 @@ gmu dpi-stages 400 800 1600 3200
 gmu polling 1000
 gmu bind back key:ctrl+shift+F5
 gmu bind forward media:PlayPause
+gmu bind back open:https://example.com
+gmu macro set 1 "Copy and paste" "ctrl+c 100ms ctrl+v"
+gmu bind back macro:1                (also macro:1:hold, macro:1:toggle, macro:1:x5)
+gmu lights-off-after 10              (minutes without moving the mouse, or never)
 gmu profile 2
 gmu sync                             (read the mouse's saved settings)
 gmu autostart on                     (start the service with Windows)
@@ -175,8 +183,11 @@ gmu service-stop                     (stop live effects and the service)
 
 Every packet passes an allow-list before it reaches USB, set per mouse model:
 
-- **Settings commands** (profile, lighting, buttons, DPI): the same ones Glorious Core sends. They store settings in
-  the mouse's settings memory, never in its program memory.
+- **Settings commands** (profile, lighting, buttons, DPI, macros): the same ones Glorious Core sends. They store
+  settings in the mouse's settings memory, never in its program memory.
+- **Two more settings commands** that Core doesn't send: the lights-off timer and the mouse's own factory reset. They
+  were found in the O2 Mini's firmware, write to the same settings memory, and are only sent to a mouse with the
+  firmware version they were checked in.
 - **Temporary color commands:** RAM only; unplugging the mouse clears them.
 - **Read commands:** read only.
 

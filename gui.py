@@ -1,4 +1,4 @@
-"""Desktop window for o2mini: lighting, live effects, DPI and profiles.
+"""Desktop window for o2mini: lighting, live effects, DPI, buttons, macros and profiles.
 
     python gui.py
 
@@ -15,6 +15,7 @@ import json
 import math
 import os
 import queue
+import re
 import struct
 import sys
 import threading
@@ -22,11 +23,12 @@ import time
 import tkinter as tk
 import types
 import zlib
-from tkinter import colorchooser, ttk
+from tkinter import colorchooser, filedialog, messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import o2mini as m  # noqa: E402
 import effects  # noqa: E402
+import macros  # noqa: E402
 
 THEMES = {
     "dark": dict(bg="#16171b", panel="#202228", fg="#e8e8ea", dim="#8b8d96", accent="#ff5a1f", warn="#ffb547",
@@ -69,6 +71,10 @@ MODES = [
     ("Live: Twinkle", "live", "twinkle"),
     ("Live: Heartbeat", "live", "heartbeat"),
 ]
+LIGHTS_OFF = {"Never": 0, "1 minute": 1, "2 minutes": 2, "5 minutes": 5, "10 minutes": 10, "15 minutes": 15,
+              "30 minutes": 30, "1 hour": 60, "2 hours": 120}
+LIFT_OFF = {"Low": 1, "High": 2}
+TABS = ("Lighting", "DPI", "Buttons", "Macros", "Settings")
 USES_COLOR = {"solid", "breathing-single", "breathing", "rave"} | set(m.LIVE_EFFECTS)
 USES_SPEED = {"breathing-single", "breathing", "seamless-breathing", "glorious", "wave", "tail", "rave"} | set(m.LIVE_EFFECTS)
 
@@ -193,6 +199,47 @@ def window_icon():
     return picture(64, 64, ink, fine=3)
 
 
+class Chips(tk.Canvas):
+    """A row of colours to click. One of them can be marked as the chosen one."""
+    HEIGHT, GAP = 28, 6
+
+    def __init__(self, parent, clicked):
+        super().__init__(parent, height=self.HEIGHT, width=10, highlightthickness=0)
+        self.clicked, self.colors, self.chosen = clicked, [], None
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Button-1>", self.press)
+
+    def show(self, colors, chosen=None):
+        """No colours at all shows an empty, crossed-out box."""
+        self.colors, self.chosen = list(colors), chosen
+        self.configure(cursor="hand2" if colors else "arrow")
+        self.draw()
+
+    def _left(self, i):
+        return round(i * (self.winfo_width() + self.GAP) / max(1, len(self.colors)))
+
+    def draw(self):
+        self.delete("all")
+        self.configure(bg=T.panel)
+        h = self.HEIGHT - 1
+        if not self.colors:
+            w = self.winfo_width() - 1
+            self.create_rectangle(0, 0, w, h, outline=T.edge)
+            self.create_line(0, h, w, 0, fill=T.edge)
+        for i, color in enumerate(self.colors):
+            x, end = self._left(i), self._left(i + 1) - self.GAP - 1
+            self.create_rectangle(x, 0, end, h, outline=T.edge, fill="#" + color.lstrip("#"))
+            if i == self.chosen and len(self.colors) > 1:
+                for inset, edge in ((0, T.fg), (1, T.fg), (2, T.panel)):
+                    self.create_rectangle(x + inset, inset, end - inset, h - inset, outline=edge)
+
+    def press(self, e):
+        for i in range(len(self.colors)):
+            if self._left(i) <= e.x <= self._left(i + 1) - self.GAP:
+                self.clicked(i)
+                return
+
+
 class Slider(tk.Canvas):
     """A 0-100 slider. Runs `done` once a change is finished: on letting go of the mouse, or on each arrow-key step."""
     HEIGHT, KNOB, LINE = 22, 16, 6
@@ -269,8 +316,458 @@ class Slider(tk.Canvas):
 
 
 FONT = ("Segoe UI", 10)
+WRAP = 430  # width of running text
 READY = "Ready"
 READY_LIVE = "Ready. This effect keeps playing after you close the window."
+
+
+# ---------------------------------------------------------------- words for button actions
+
+BUTTON_NAMES = {"left": "Left", "right": "Right", "middle": "Wheel click", "forward": "Side, front", "back": "Side, back", "dpi": "DPI button"}
+MOUSE_ACTIONS = {"Left click": "left", "Right click": "right", "Middle click": "middle", "Back": "back", "Forward": "forward",
+                 "Scroll up": "scroll-up", "Scroll down": "scroll-down", "Next profile": "profile-up", "Previous profile": "profile-down"}
+DPI_ACTIONS = {"Next stage (then the first again)": "cycle-up", "Previous stage (then the last again)": "cycle-down",
+               "Next stage": "stage-up", "Previous stage": "stage-down", "While held, use this DPI:": "shift"}
+MEDIA_ACTIONS = {"Play / pause": "PlayPause", "Next track": "NextTrack", "Previous track": "PreviousTrack", "Volume up": "VolumeUp",
+                 "Volume down": "VolumeDown", "Calculator": "Calculator", "Email": "Email", "This PC": "MyComputer",
+                 "Browser: home": "BrowserHome", "Browser: search": "BrowserSearch", "Browser: back": "BrowserBack",
+                 "Browser: forward": "BrowserForward", "Browser: refresh": "BrowserRefresh"}
+MEDIA_ACTIONS.update({re.sub(r"(?<=[a-z])(?=[A-Z])", " ", k).capitalize(): k for k in m.MEDIA if k not in MEDIA_ACTIONS.values()})
+MODS = ("ctrl", "shift", "alt", "win")
+KEY_WORDS = {"Escape": "Esc", "BracketLeft": "[", "BracketRight": "]", "Backslash": "\\", "Semicolon": ";", "Quote": "'",
+             "Backquote": "`", "Comma": ",", "Period": ".", "Slash": "/", "Minus": "-", "Equal": "=", "ContextMenu": "Menu"}
+
+
+def key_label(key):
+    """A key's name for people: KeyA -> A, PageDown -> Page Down, Numpad5 -> Numpad 5."""
+    name = macros.short(key)
+    return KEY_WORDS.get(name) or (name if len(name) <= 3 else re.sub(r"(?<=[a-z])(?=[A-Z0-9])", " ", name))
+
+
+KEY_LABELS = {key_label(k): k for k in macros.KEYS}
+
+
+def words(choices, value, default):
+    return next((k for k, v in choices.items() if v == value), default)
+
+
+def describe(spec, saved):
+    """A button's action (such as "key:ctrl+KeyC") in words."""
+    kind, _, arg = spec.partition(":")
+    if kind == "disabled":
+        return "Nothing"
+    if kind == "mouse":
+        return words(MOUSE_ACTIONS, arg, arg)
+    if kind == "dpi":
+        return "DPI: " + words(DPI_ACTIONS, arg, arg).split(" (")[0].lower()
+    if kind == "dpi-shift":
+        return f"DPI {arg} while held"
+    if kind == "media":
+        return words(MEDIA_ACTIONS, arg, arg)
+    if kind == "key":
+        mods, key = m.split_keys(arg)
+        return " + ".join([x.title() for x in mods] + ([key_label(key)] if key else []))
+    if kind == "macro":
+        slot, mode = m.split_macro(arg)
+        name = (saved.get(str(slot)) or {}).get("name", f"Macro {slot}")
+        return name + {1: "", 0xE0: " (while held)", 0xE1: " (on / off)"}.get(mode, f" ({mode} times)")
+    if kind == "open":
+        return "Open " + (os.path.basename(arg) if os.path.isabs(arg) else re.sub(r"^https?://(www\.)?", "", arg))
+    return "Set by another program"
+
+
+# Windows key codes -> our names. Keys whose meaning depends on the keyboard layout go by their place on the keyboard
+# (the mouse sends places too), so recording works on any layout.
+VK = {0x08: "Backspace", 0x09: "Tab", 0x0D: "Enter", 0x13: "Pause", 0x14: "CapsLock", 0x1B: "Escape", 0x20: "Space",
+      0x21: "PageUp", 0x22: "PageDown", 0x23: "End", 0x24: "Home", 0x25: "ArrowLeft", 0x26: "ArrowUp", 0x27: "ArrowRight",
+      0x28: "ArrowDown", 0x2C: "PrintScreen", 0x2D: "Insert", 0x2E: "Delete", 0x5B: "Win", 0x5C: "RightWin", 0x5D: "ContextMenu",
+      0x6A: "NumpadMultiply", 0x6B: "NumpadAdd", 0x6D: "NumpadSubtract", 0x6E: "NumpadDecimal", 0x6F: "NumpadDivide",
+      0x90: "NumLock", 0x91: "ScrollLock"}
+VK.update({0x60 + i: f"Numpad{i}" for i in range(10)} | {0x70 + i: f"F{i + 1}" for i in range(24)})
+PLACES = dict(zip(range(0x02, 0x0E), [f"Digit{d}" for d in "1234567890"] + ["Minus", "Equal"]))
+PLACES.update({0x10 + i: "Key" + c for i, c in enumerate("QWERTYUIOP")} | {0x1E + i: "Key" + c for i, c in enumerate("ASDFGHJKL")}
+              | {0x2C + i: "Key" + c for i, c in enumerate("ZXCVBNM")})
+PLACES.update({0x1A: "BracketLeft", 0x1B: "BracketRight", 0x27: "Semicolon", 0x28: "Quote", 0x29: "Backquote", 0x2B: "Backslash",
+               0x33: "Comma", 0x34: "Period", 0x35: "Slash"})
+
+
+def pressed_key(event):
+    """The key of a tkinter key event by our names, or None for one the mouse can't send."""
+    if event.keycode in (0x10, 0x11, 0x12):
+        right = "Right" if event.keysym.endswith("_R") else ""
+        return right + {0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt"}[event.keycode]
+    if event.keycode in VK:
+        return VK[event.keycode]
+    import ctypes
+    return PLACES.get(ctypes.windll.user32.MapVirtualKeyW(event.keycode, 0))
+
+
+class Dialog(tk.Toplevel):
+    """A small window on top of the main one, with Save and Cancel."""
+
+    def __init__(self, app, title):
+        super().__init__(app.root, bg=T.panel)
+        self.withdraw()
+        self.app = app
+        app.dialog = self
+        self.title(title)
+        self.resizable(False, False)
+        self.transient(app.root)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.body = ttk.Frame(self, padding=(16, 14, 16, 4))
+        self.body.pack(fill="both")
+        self.foot = ttk.Frame(self, padding=(16, 8, 16, 16))
+        self.foot.pack(fill="x")
+        ttk.Button(self.foot, text="Cancel", command=self.close).pack(side="right", padx=(8, 0))
+        self.save_button = ttk.Button(self.foot, text="Save", style="On.Choice.TButton", width=8, command=self.save)
+        self.save_button.pack(side="right", padx=(8, 0))
+        self.message = ttk.Label(self.foot, style="Dim.TLabel", wraplength=210, justify="left")
+        self.message.pack(side="left", fill="x", expand=True)
+
+    def open(self):
+        self.update_idletasks()
+        root = self.app.root
+        x = root.winfo_rootx() + (root.winfo_width() - self.winfo_reqwidth()) // 2
+        y = root.winfo_rooty() + max(0, (root.winfo_height() - self.winfo_reqheight()) // 3)
+        self.geometry(f"+{x}+{y}")
+        self.app.title_bar(self)
+        self.deiconify()
+        self.grab_set()
+        self.focus_set()
+        self.bind("<Escape>", self.escape)
+
+    def escape(self, event):
+        self.close()
+
+    def say(self, text, error=False):
+        self.message.configure(text=text[:1].upper() + text[1:], foreground=T.error if error else T.dim)
+
+    def send(self, args):
+        """Send the command; close when it worked, or show what's wrong and stay open."""
+        self.say("Saving…")
+        self.save_button.state(["disabled"])
+        self.app.worker.submit(args, done=self.sent)
+
+    def sent(self, error):
+        if not self.winfo_exists():
+            if error:
+                self.app.status(error, error=True)
+            return
+        self.save_button.state(["!disabled"])
+        if error:
+            self.say(error.strip().splitlines()[-1], error=True)
+        else:
+            self.close()
+            self.app.refresh(force=True)
+            self.app.status("Saved to the mouse")
+
+    def close(self):
+        self.app.dialog = None
+        self.destroy()
+
+
+class ButtonDialog(Dialog):
+    """What one mouse button does."""
+    KINDS = {"Mouse click": "mouse", "Keyboard key": "key", "Media and shortcuts": "media", "DPI": "dpi", "Macro": "macro",
+             "Open a program or website": "open", "Nothing": "disabled"}
+    HOW = {"Once": "once", "Again and again while held": "hold", "Press to start, press to stop": "toggle", "This many times:": "x"}
+    NO_KEY = "(no other key)"
+
+    def __init__(self, app, button):
+        title = BUTTON_NAMES[button]
+        super().__init__(app, title if "button" in title else title + " button")
+        self.button = button
+        kind, _, arg = app.bindings.get(button, m.DEFAULT_BINDINGS[button]).partition(":")
+        shift = "400"
+        if kind == "dpi-shift":
+            kind, shift, arg = "dpi", arg, "shift"
+        slot, mode = m.split_macro(arg) if kind == "macro" else (0, 1)
+        mods, key = m.split_keys(arg) if kind == "key" else ([], None)
+        self.slots = {f"{i}: {x['name']}": int(i) for i, x in sorted(app.macros.items())}
+
+        def var(value):
+            return tk.StringVar(self, value)
+        self.kind = var(words(self.KINDS, kind, "Mouse click"))
+        self.mouse = var(words(MOUSE_ACTIONS, arg, "Middle click"))
+        self.media = var(words(MEDIA_ACTIONS, arg, "Play / pause"))
+        self.dpi = var(words(DPI_ACTIONS, arg, next(iter(DPI_ACTIONS))))
+        self.shift = var(shift)
+        self.mods = {x: tk.BooleanVar(self, x in mods) for x in MODS}
+        self.key = var(key_label(key) if key else self.NO_KEY)
+        self.target = var(arg if kind == "open" else "")
+        self.macro = var(words(self.slots, slot, next(iter(self.slots), "")))
+        self.how = var(words(self.HOW, {1: "once", 0xE0: "hold", 0xE1: "toggle"}.get(mode, "x"), "Once"))
+        self.times = var(str(mode) if 2 <= mode <= macros.REPEATS[1] else "2")
+        self.recording, self.held = False, set()
+
+        self.body.columnconfigure(0, minsize=370)
+        app._choice(self.body, self.kind, list(self.KINDS), self.fill).grid(row=0, column=0, sticky="ew")
+        self.area = ttk.Frame(self.body)
+        self.area.grid(row=1, column=0, sticky="new", pady=(12, 0))
+        self.area.columnconfigure(0, weight=1)
+        self.body.rowconfigure(1, minsize=116)
+        self.bind("<KeyPress>", self.key_down)
+        self.bind("<KeyRelease>", self.key_up)
+        self.fill()
+        self.open()
+
+    def fill(self):
+        """Show the controls that go with the kind of action."""
+        self.stop_recording()
+        self.say("")
+        for w in self.area.winfo_children():
+            w.destroy()
+        a, kind = self.area, self.KINDS[self.kind.get()]
+
+        def choice(var, values, row=0, done=self.fill, span=1):
+            self.app._choice(a, var, list(values), done).grid(row=row, column=0, columnspan=span, sticky="ew", pady=(10 * (row > 0), 0))
+
+        def beside(widget, row=0):
+            widget.grid(row=row, column=1, sticky="ns", padx=(8, 0), pady=(10 * (row > 0), 0))
+
+        def note(row, text):
+            ttk.Label(a, text=text, style="Dim.TLabel", wraplength=370, justify="left").grid(
+                row=row, column=0, columnspan=2, sticky="w", pady=(10 * (row > 0), 0))
+
+        if kind == "mouse":
+            choice(self.mouse, MOUSE_ACTIONS)
+        elif kind == "media":
+            choice(self.media, MEDIA_ACTIONS)
+        elif kind == "dpi":
+            choice(self.dpi, DPI_ACTIONS)
+            if DPI_ACTIONS[self.dpi.get()] == "shift":
+                beside(ttk.Entry(a, font=FONT, textvariable=self.shift, width=8))
+        elif kind == "key":
+            row = ttk.Frame(a)
+            row.grid(row=0, column=0, columnspan=2, sticky="w")
+            for x in MODS:
+                ttk.Checkbutton(row, text=x.title(), variable=self.mods[x]).pack(side="left", padx=(0, 14))
+            choice(self.key, [self.NO_KEY, *KEY_LABELS], row=1, done=lambda: None)
+            self.record_button = ttk.Button(a, text="Press it…", width=10, command=self.record)
+            beside(self.record_button, 1)
+            note(2, "Held down for as long as you hold the mouse button.")
+        elif kind == "macro" and not self.slots:
+            note(0, "There are no macros yet. Make one on the Macros tab first.")
+        elif kind == "macro":
+            choice(self.macro, self.slots, span=2)
+            choice(self.how, self.HOW, row=1)
+            if self.HOW[self.how.get()] == "x":
+                beside(ttk.Entry(a, font=FONT, textvariable=self.times, width=8), 1)
+        elif kind == "open":
+            ttk.Entry(a, font=FONT, textvariable=self.target, width=24).grid(row=0, column=0, sticky="ew")
+            beside(ttk.Button(a, text="Browse…", command=self.browse))
+            note(1, "A program, file, folder or web address. This needs GloryMouseUnlock running in the background: "
+                    "turn on Start with Windows on the Settings tab.")
+
+    def browse(self):
+        path = filedialog.askopenfilename(parent=self, title="What should the button open?")
+        if path:
+            self.target.set(os.path.normpath(path))
+
+    def record(self):
+        self.recording = True
+        self.held.clear()
+        self.record_button.configure(text="Waiting…")
+        self.say("Press the key or combination now")
+        self.focus_set()
+
+    def stop_recording(self):
+        if self.recording:
+            self.recording = False
+            self.say("")
+            if self.record_button.winfo_exists():
+                self.record_button.configure(text="Press it…")
+
+    def key_down(self, event):
+        if not self.recording:
+            return None
+        key = pressed_key(event)
+        if not key:
+            self.say("The mouse can't send that key", error=True)
+            return "break"
+        if not self.held:
+            for x in self.mods.values():
+                x.set(False)
+            self.key.set(self.NO_KEY)
+        mod = key.removeprefix("Right").lower()
+        if mod in self.mods:
+            self.held.add(mod)
+            self.mods[mod].set(True)
+        else:
+            self.key.set(key_label(key))
+            self.stop_recording()
+        return "break"
+
+    def key_up(self, event):
+        if self.recording and self.held:  # a modifier by itself
+            self.stop_recording()
+
+    def escape(self, event):
+        if self.recording:
+            return self.key_down(event)
+        self.close()
+
+    def spec(self):
+        kind = self.KINDS[self.kind.get()]
+        if kind == "mouse":
+            return "mouse:" + MOUSE_ACTIONS[self.mouse.get()]
+        if kind == "media":
+            return "media:" + MEDIA_ACTIONS[self.media.get()]
+        if kind == "dpi":
+            action = DPI_ACTIONS[self.dpi.get()]
+            if action != "shift":
+                return "dpi:" + action
+            value = self.shift.get().strip()
+            if not value.isdigit() or int(value) % m.DPI_STEP:
+                raise ValueError(f"DPI goes in steps of {m.DPI_STEP}")
+            return f"dpi-shift:{value}"
+        if kind == "key":
+            parts = [x for x, on in self.mods.items() if on.get()]
+            if self.key.get() != self.NO_KEY:
+                parts.append(KEY_LABELS[self.key.get()])
+            if not parts:
+                raise ValueError("pick a key first")
+            return "key:" + "+".join(parts)
+        if kind == "macro":
+            if not self.slots:
+                raise ValueError("make a macro first")
+            how, times = self.HOW[self.how.get()], ""
+            if how == "x":
+                times = self.times.get().strip()
+                if not times.isdigit():
+                    raise ValueError("how many times? Enter a number")
+            return f"macro:{self.slots[self.macro.get()]}:{how}{times}"
+        if kind == "open":
+            return "open:" + self.target.get().strip().strip('"')
+        return "disabled"
+
+    def save(self):
+        self.stop_recording()
+        try:
+            spec = m.normalize_binding(self.spec())
+        except ValueError as e:
+            return self.say(str(e), error=True)
+        self.send(["bind", self.button, spec])
+
+
+class MacroDialog(Dialog):
+    """Record or write one macro."""
+    HELP = (("A   F5   Enter   left-click   wheel-up", "press and let go"), ("ctrl+shift+Escape", "a combination"),
+            ("+W   -W", "hold down, let go"), ("250ms", "wait"), ('"Hello!"', "type this (US keyboard)"))
+
+    def __init__(self, app, slot):
+        super().__init__(app, f"Macro {slot}")
+        self.slot, self.events, self.recording = slot, [], False
+        old = app.macros.get(str(slot))
+        self.body.columnconfigure(0, weight=1)
+        self.name = tk.StringVar(self, old["name"] if old else f"Macro {slot}")
+        top = ttk.Frame(self.body)
+        top.grid(row=0, column=0, sticky="ew")
+        ttk.Label(top, text="Name", style="Dim.TLabel").pack(side="left", padx=(0, 10))
+        ttk.Entry(top, font=FONT, textvariable=self.name).pack(side="left", fill="x", expand=True)
+        self.text = tk.Text(self.body, width=52, height=6, wrap="word", font=FONT, bg=T.bg, fg=T.fg, insertbackground=T.fg, relief="flat",
+                            highlightthickness=1, highlightbackground=T.edge, highlightcolor=T.accent, padx=8, pady=6,
+                            selectbackground=T.accent, selectforeground="#111")
+        self.text.grid(row=1, column=0, sticky="ew", pady=(10, 0))
+        if old:
+            self.text.insert("1.0", macros.to_text(old["steps"]))
+        row = ttk.Frame(self.body)
+        row.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        self.record_button = ttk.Button(row, text="Record", width=12, command=self.toggle, takefocus=False)
+        self.record_button.pack(side="left")
+        self.timing = tk.BooleanVar(self, True)
+        ttk.Checkbutton(row, text="Keep my timing", variable=self.timing, takefocus=False).pack(side="left", padx=(12, 0))
+        self.count = ttk.Label(row, style="Dim.TLabel")
+        self.count.pack(side="right")
+        table = ttk.Frame(self.body)
+        table.grid(row=3, column=0, sticky="w", pady=(14, 0))
+        ttk.Label(table, text="You can also write it yourself:", style="Dim.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 2))
+        for i, (example, meaning) in enumerate(self.HELP, 1):
+            ttk.Label(table, text=example).grid(row=i, column=0, sticky="w")
+            ttk.Label(table, text=meaning, style="Dim.TLabel").grid(row=i, column=1, sticky="w", padx=(18, 0))
+        if old:
+            ttk.Button(self.foot, text="Delete", command=lambda: self.send(["macro", "delete", str(slot)])).pack(side="right")
+        self.text.bind("<KeyPress>", lambda e: self.key(e, "down"))
+        self.text.bind("<KeyRelease>", lambda e: self.key(e, "up"))
+        for n, name in ((1, "left-click"), (2, "middle-click"), (3, "right-click")):
+            self.text.bind(f"<ButtonRelease-{n}>", lambda e, name=name: self.mouse(name, "up"))
+            for often in ("", "Double-", "Triple-", "Quadruple-"):
+                self.text.bind(f"<{often}ButtonPress-{n}>", lambda e, name=name: self.mouse(name, "down"))
+        self.text.bind("<MouseWheel>", self.wheel)
+        self.text.bind("<FocusOut>", lambda e: self.recording and self.toggle())
+        self.text.bind("<<Modified>>", lambda e: self.recount())
+        self.recount()
+        self.open()
+
+    def recount(self):
+        self.text.edit_modified(False)
+        try:
+            n = len(macros.parse(self.text.get("1.0", "end").strip()))
+            self.count.configure(text=f"{n} of {macros.MAX_STEPS} steps")
+        except ValueError:
+            self.count.configure(text="")
+
+    def toggle(self):
+        self.recording = not self.recording
+        self.record_button.configure(text="Stop" if self.recording else "Record")
+        if self.recording:
+            self.events = []
+            self.say("Recording: press keys, or click and scroll in the box")
+            self.text.delete("1.0", "end")
+            self.text.focus_set()
+            return
+        self.say("")
+        now = time.perf_counter()
+        last = {key: action for action, key, _ in self.events}
+        self.events += [("up", key, now) for key, action in last.items() if action == "down"]  # still held at the end
+        steps = []
+        for i, (action, key, at) in enumerate(self.events):
+            ms = macros.TAP
+            if self.timing.get() and i + 1 < len(self.events):
+                ms = round((self.events[i + 1][2] - at) * 1000)
+            steps.append([action, key, max(1, min(macros.MAX_WAIT, ms))])
+        self.text.insert("1.0", macros.to_text(steps))
+        if len(steps) > macros.MAX_STEPS:
+            self.say(f"Too long: {len(steps)} steps, and the mouse fits {macros.MAX_STEPS}", error=True)
+
+    def add(self, action, key):
+        last = next((a for a, k, _ in reversed(self.events) if k == key), "up")
+        if last != action:  # the same again: a held key repeating, or one that went down before recording started
+            self.events.append((action, key, time.perf_counter()))
+
+    def key(self, event, action):
+        if not self.recording:
+            return None
+        key = pressed_key(event)
+        if key:
+            self.add(action, key)
+        elif action == "down":
+            self.say("The mouse can't send that key, so it's left out", error=True)
+        return "break"
+
+    def mouse(self, name, action):
+        if not self.recording:
+            return None
+        self.add(action, name)
+        return "break"
+
+    def wheel(self, event):
+        if not self.recording:
+            return None
+        name = "wheel-up" if event.delta > 0 else "wheel-down"
+        self.add("down", name)
+        self.add("up", name)
+        return "break"
+
+    def save(self):
+        if self.recording:
+            self.toggle()
+        text = self.text.get("1.0", "end").strip()
+        try:
+            macros.parse(text)
+        except ValueError as e:
+            return self.say(str(e), error=True)
+        self.send(["macro", "set", str(self.slot), "--", self.name.get().strip() or f"Macro {self.slot}", text])
 
 
 class App:
@@ -283,7 +780,12 @@ class App:
         self.updating = False  # true while filling widgets from state, so that doesn't send commands
         self.dragging = False  # a slider is held: don't move it under the cursor
         self.seen = None  # last state shown, to redraw only when something changed
-        self.color = "ff0000"
+        self.colors = ["ff0000"]  # of the effect shown; self.picked is the one the colour box edits
+        self.picked = 0
+        self.palettes = {}  # the last colours seen for effects that use several
+        self.tab = TABS[0]
+        self.macros, self.bindings = {}, {}
+        self.dialog = None  # the button or macro window, while one is open
         self.uses_color = True
         self.images = {}
         self.icon = window_icon()
@@ -295,6 +797,10 @@ class App:
         self.status("Looking for the mouse…")
         self.worker.call(self.connect)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    @property
+    def color(self):
+        return self.colors[min(self.picked, len(self.colors) - 1)]
 
     # ---- layout ---------------------------------------------------------------------------------------------
     def _style(self):
@@ -324,8 +830,8 @@ class App:
         s.configure("Vertical.TScrollbar", background=T.idle, troughcolor=T.bg, bordercolor=T.bg, lightcolor=T.idle,
                     darkcolor=T.idle, gripcount=0, arrowsize=11)
         s.map("Vertical.TScrollbar", background=[("active", T.dim)], lightcolor=[("active", T.dim)], darkcolor=[("active", T.dim)])
-        s.configure("Bg.TCheckbutton", background=T.bg, foreground=T.dim)
-        s.map("Bg.TCheckbutton", background=[("active", T.bg)], foreground=[("focus", T.fg)])
+        s.configure("TCheckbutton", background=T.panel, foreground=T.fg)
+        s.map("TCheckbutton", background=[("active", T.panel)])
         ticks = {(on, focus): tick_box(on, focus) for on in (False, True) for focus in (False, True)}
         if not self.images:
             self.images = ticks
@@ -334,19 +840,23 @@ class App:
         else:
             for key, image in ticks.items():  # the style keeps using the same images: give them the new pictures
                 self.images[key].configure(data=image.cget("data"))
-        s.layout("Bg.TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
+        s.layout("TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
             ("Tick.indicator", {"side": "left", "sticky": ""}), ("Checkbutton.label", {"side": "left", "sticky": "nswe"})]})])
 
     def _paint(self):
         """Colours that ttk styles don't reach: the window itself, its title bar, the swatch and the sliders."""
         self.root.configure(bg=T.bg)
-        self.swatch.configure(highlightbackground=T.edge, bg=T.panel)
+        self.swatch.draw()
+        self.stage_colors.draw()
         self.bright_scale.paint()
         self.speed_scale.paint()
+        self.title_bar(self.root)
+
+    def title_bar(self, window):
         try:
             import ctypes
-            self.root.update_idletasks()
-            frame = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            window.update_idletasks()
+            frame = ctypes.windll.user32.GetParent(window.winfo_id())
             dark = ctypes.c_int(self.theme == "dark")
             ctypes.windll.dwmapi.DwmSetWindowAttribute(frame, 20, ctypes.byref(dark), 4)  # dark title bar
         except (OSError, AttributeError):
@@ -407,56 +917,145 @@ class App:
             self.profile_buttons.append(b)
         self.device_label = ttk.Label(wrap, text="", style="Sub.TLabel")
         self.device_label.pack(anchor="w", pady=(0, 2))
-        self.owner_label = ttk.Label(wrap, text="", style="Sub.TLabel", wraplength=400, justify="left")
+        self.owner_label = ttk.Label(wrap, text="", style="Sub.TLabel", wraplength=WRAP, justify="left")
         self.owner_label.pack(anchor="w", pady=(0, 10))
 
+        bar = ttk.Frame(wrap, style="Bg.TFrame")
+        bar.pack(fill="x", pady=(0, 10))
+        self.tab_buttons = {}
+        for i, name in enumerate(TABS):
+            bar.columnconfigure(i, weight=1, uniform="tab")
+            b = ttk.Button(bar, text=name, style="Choice.TButton", command=lambda name=name: self.show_tab(name))
+            b.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 4, 0))
+            self.tab_buttons[name] = b
+        holder = ttk.Frame(wrap, style="Bg.TFrame")
+        holder.pack(fill="x")
+        holder.columnconfigure(0, weight=1)
+        self.pages = {}
+        for name in TABS:
+            self.pages[name] = ttk.Frame(holder, style="Bg.TFrame")
+            self.pages[name].grid(row=0, column=0, sticky="new")
+
         # lighting
-        p = self._panel(wrap, "Lighting")
+        p = self._panel(self.pages["Lighting"], "Lighting")
         self.mode_var = tk.StringVar(value=MODES[0][0])
-        self.mode_box = ttk.Combobox(p, font=FONT, height=14, textvariable=self.mode_var, values=[x[0] for x in MODES], state="readonly", width=20)
-        self.mode_box.configure(postcommand=lambda: self._paint_list(self.mode_box))
-        self.mode_box.bind("<<ComboboxSelected>>", lambda e: (self.root.focus_set(), self.apply_lighting()))
+        self.mode_box = self._choice(p, self.mode_var, [x[0] for x in MODES], self.change_mode)
         self.creator_button = ttk.Button(p, text="Effects creator…", command=self.open_creator)
         self._row(p, 1, "Effect", self.mode_box, self.creator_button)
 
         row = ttk.Frame(p)
-        self.swatch = tk.Canvas(row, width=44, height=27, highlightthickness=1, highlightbackground=T.edge, cursor="hand2")
-        self.swatch.pack(side="left", padx=(0, 8))
-        self.swatch.bind("<Button-1>", lambda e: self.pick_color())
+        self.swatch = Chips(row, self.pick_color)
+        self.swatch.pack(side="left", fill="x", expand=True)
+        self.fewer = ttk.Button(row, text="−", width=3, style="Choice.TButton", command=lambda: self.change_count(-1))
+        self.more = ttk.Button(row, text="+", width=3, style="Choice.TButton", command=lambda: self.change_count(1))
+        self._row(p, 2, "Color", row)
         self.hex_var = tk.StringVar(value="#ff0000")
-        self.hex_box = ttk.Entry(row, font=FONT, textvariable=self.hex_var, width=10)
-        self.hex_box.pack(side="left", fill="x", expand=True)
+        self.hex_box = ttk.Entry(p, font=FONT, textvariable=self.hex_var, width=10)
         self.hex_box.bind("<Return>", lambda e: self.set_hex())
         self.hex_box.bind("<FocusOut>", lambda e: self.set_hex())
         self.dropper = ttk.Button(p, text="Read from mouse", command=self.capture)
-        self._row(p, 2, "Color", row, self.dropper)
+        self._row(p, 3, "", self.hex_box, self.dropper)
 
         self.bright_var = tk.IntVar(value=100)
         self.speed_var = tk.IntVar(value=50)
-        self.bright_scale = self._slider(p, 3, "Brightness", self.bright_var, self.apply_brightness)
-        self.speed_scale = self._slider(p, 4, "Speed", self.speed_var, self.apply_lighting)
+        self.bright_scale = self._slider(p, 4, "Brightness", self.bright_var, self.apply_brightness)
+        self.speed_scale = self._slider(p, 5, "Speed", self.speed_var, self.apply_lighting)
+
+        self.idle_var = tk.StringVar()
+        self.idle_box = self._choice(p, self.idle_var, list(LIGHTS_OFF), lambda: self.cmd(
+            ["lights-off-after", str(LIGHTS_OFF.get(self.idle_var.get(), 0))], "idle"))
+        self._row(p, 6, "Turn off after", self.idle_box, ttk.Label(p, text="without moving", style="Dim.TLabel"))
 
         # DPI
-        p = self._panel(wrap, "DPI")
+        p = self._panel(self.pages["DPI"], "DPI")
         self.stage_row = ttk.Frame(p)
         self._row(p, 1, "Stage", self.stage_row)
+        ttk.Button(self.stage_row, style="Choice.TButton").grid()  # gives the row its height until the stages are known
         self.stages_var = tk.StringVar()
         se = ttk.Entry(p, font=FONT, textvariable=self.stages_var, width=20)
         se.bind("<Return>", lambda e: self.set_stages())
-        self._row(p, 2, "All stages", se, ttk.Button(p, text="Set", command=self.set_stages))
-        self.poll_var = tk.StringVar()
-        self.poll_box = ttk.Combobox(p, font=FONT, textvariable=self.poll_var, values=[f"{h} Hz" for h in sorted(m.POLLING)], state="readonly", width=9)
-        self.poll_box.configure(postcommand=lambda: self._paint_list(self.poll_box))
-        self.poll_box.bind("<<ComboboxSelected>>", lambda e: (
-            self.root.focus_set(), self.cmd(["polling", self.poll_var.get().split()[0]], "polling")))
-        self._row(p, 3, "Polling rate", self.poll_box)
+        self.stage_colors = Chips(p, self.pick_stage_color)
+        self._row(p, 2, "Light color", self.stage_colors)
+        self._row(p, 3, "All stages", se, ttk.Button(p, text="Set", command=self.set_stages))
 
+        p = self._panel(self.pages["DPI"], "Sensor and clicks")
+        self.poll_var = tk.StringVar()
+        self._row(p, 1, "Polling rate", self._choice(p, self.poll_var, [f"{h} Hz" for h in sorted(m.POLLING)], lambda: self.cmd(
+            ["polling", self.poll_var.get().split()[0]], "polling")))
+        self.lod_var = tk.StringVar()
+        self._row(p, 2, "Lift-off", self._choice(p, self.lod_var, list(LIFT_OFF), lambda: self.cmd(
+            ["lod", str(LIFT_OFF[self.lod_var.get()])], "lod")))
+        self.debounce_var = tk.StringVar()
+        self._row(p, 3, "Debounce", self._choice(p, self.debounce_var, [f"{n} ms" for n in range(m.MAX_DEBOUNCE + 1)], lambda: self.cmd(
+            ["debounce", self.debounce_var.get().split()[0]], "debounce")))
+        self.sync_var = tk.BooleanVar()
+        self._row(p, 4, "Motion sync", ttk.Checkbutton(
+            p, text="Line up sensor readings with polling", variable=self.sync_var,
+            command=lambda: self.cmd(["motion-sync", "on" if self.sync_var.get() else "off"], "motion")))
+        self._note(p, 5, "Lift-off is how high the mouse still tracks when you pick it up. Debounce is how long it ignores a "
+                         "button's bouncing: lower is faster, but too low can double-click.")
+
+        # buttons
+        p = self._panel(self.pages["Buttons"], "Buttons")
+        self.action_labels, self.action_buttons = {}, {}
+        for i, (button, label) in enumerate(BUTTON_NAMES.items(), 1):
+            text = self.action_labels[button] = ttk.Label(p, width=1)  # as wide as its column
+            b = self.action_buttons[button] = ttk.Button(p, text="Change…", command=lambda button=button: self.edit_button(button))
+            self._row(p, i, label, text, b)
+        self.action_buttons["left"].state(["disabled"])
+        self._note(p, 7, "Saved on the mouse, separately for each profile. The left button always stays a left click, so you "
+                         "can't lose it by accident.")
+
+        # macros
+        p = self._panel(self.pages["Macros"], "Macros")
+        self.macro_labels, self.macro_buttons = [], []
+        for i in range(macros.SLOTS):
+            text = ttk.Label(p, width=1)
+            b = ttk.Button(p, text="Create…", command=lambda i=i: self.edit_macro(i + 1))
+            self.macro_labels.append(text)
+            self.macro_buttons.append(b)
+            self._row(p, i + 1, f"Macro {i + 1}", text, b)
+        self._note(p, 7, "Stored on the mouse and shared by its profiles; they play even with this program closed. Give a "
+                         "macro to a button on the Buttons tab.")
+
+        # settings
+        p = self._panel(self.pages["Settings"], "This PC")
         self.autostart_var = tk.BooleanVar(value=bool(m.get_autostart()))
-        ttk.Checkbutton(wrap, text="Start with Windows (brings live effects back after a restart)",
-                        variable=self.autostart_var, command=self.toggle_autostart,
-                        style="Bg.TCheckbutton").pack(anchor="w", pady=(0, 8))
-        self.status_label = ttk.Label(wrap, text="", style="Sub.TLabel", wraplength=400, justify="left")
+        ttk.Checkbutton(p, text="Start with Windows", variable=self.autostart_var, command=self.toggle_autostart
+                        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self._note(p, 2, "Brings live effects back after a restart, and keeps buttons that open a program or website working.")
+        p = self._panel(self.pages["Settings"], "Mouse")
+        self.sync_button = ttk.Button(p, text="Read again", command=lambda: self.cmd(["sync"], "sync"))
+        self._row(p, 1, "Settings", ttk.Label(p, text="Saved on the mouse"), self.sync_button)
+        self.reset_button = ttk.Button(p, text="Reset…", command=self.factory_reset)
+        self._row(p, 2, "Factory reset", ttk.Label(p, text="All 3 profiles; macros stay"), self.reset_button)
+        self.version_label = ttk.Label(p, style="Dim.TLabel")
+        self.version_label.grid(row=3, column=0, columnspan=3, sticky="w", pady=(12, 0))
+
+        self.root.update_idletasks()  # every tab gets the height of the tallest, so the window doesn't jump
+        holder.rowconfigure(0, minsize=max(page.winfo_reqheight() for page in self.pages.values()))
+        self.show_tab(self.tab)
+        self.status_label = ttk.Label(wrap, text="", style="Sub.TLabel", wraplength=WRAP, justify="left")
         self.status_label.pack(anchor="w")
+
+    @staticmethod
+    def _note(panel, row, text):
+        ttk.Label(panel, text=text, style="Dim.TLabel", wraplength=WRAP, justify="left"
+                  ).grid(row=row, column=0, columnspan=3, sticky="w", pady=(10, 0))
+
+    def _choice(self, parent, var, values, chosen):
+        """A drop-down list that runs `chosen` when something is picked."""
+        box = ttk.Combobox(parent, font=FONT, textvariable=var, values=values, state="readonly", width=20, height=14)
+        box.configure(postcommand=lambda: self._paint_list(box))
+        box.bind("<<ComboboxSelected>>", lambda e: (box.winfo_toplevel().focus_set(), chosen()))
+        return box
+
+    def show_tab(self, name):
+        self.root.focus_set()
+        self.tab = name
+        for key, page in self.pages.items():
+            page.grid() if key == name else page.grid_remove()
+            self.tab_buttons[key].configure(style="On.Choice.TButton" if key == name else "Choice.TButton")
 
     def _slider(self, panel, row, label, var, done):
         frame = ttk.Frame(panel)
@@ -490,6 +1089,32 @@ class App:
         self.status("…")
         self.worker.submit(args, key)
 
+    def change_mode(self):
+        """Another effect was picked: give it as many colours as it uses."""
+        _, kind, name = self.mode()
+        if kind != "custom" and name in USES_COLOR:
+            if name in self.palettes:
+                self.colors = list(self.palettes[name])
+            else:
+                self.colors = [self.color] + (["0000ff" if self.color != "0000ff" else "ff0000"] if name == "rave" else [])
+            self.picked = 0
+        self.apply_lighting()
+
+    def change_count(self, step):
+        if step > 0:
+            self.colors.append(self.color)
+            self.picked = len(self.colors) - 1
+        else:
+            self.colors.pop(self.picked)
+            self.picked = min(self.picked, len(self.colors) - 1)
+        self.show_color()
+        self.apply_lighting()
+
+    def set_color(self, hx):
+        self.colors[min(self.picked, len(self.colors) - 1)] = hx.lstrip("#").lower()
+        self.show_color()
+        self.apply_lighting()
+
     def apply_lighting(self):
         if self.updating:
             return
@@ -507,7 +1132,7 @@ class App:
         else:
             args = ["effect", name, "--speed", sp, "--brightness", b]
             if name in USES_COLOR:
-                args += ["--colors", c]
+                args += ["--colors", *self.colors[:m.EFFECT_COLORS.get(name, 1)]]
             self.cmd(args, "lighting")
 
     def apply_brightness(self):
@@ -517,25 +1142,40 @@ class App:
             return
         self.cmd(["brightness", str(self.bright_var.get())], "lighting")
 
-    def pick_color(self):
-        if not self.uses_color:
-            return
+    def pick_color(self, i):
+        self.picked = i
+        self.show_color()
         rgb, hx = colorchooser.askcolor(color="#" + self.color, parent=self.root, title="Lighting color")
         if hx:
-            self.color = hx.lstrip("#").lower()
-            self.show_color()
-            self.apply_lighting()
+            self.set_color(hx)
+
+    def pick_stage_color(self, i):
+        rgb, hx = colorchooser.askcolor(color=self.stage_colors.colors[i], parent=self.root, title=f"Light color of DPI stage {i + 1}")
+        if hx:
+            self.cmd(["dpi-color", str(i + 1), hx.lstrip("#")], "dpi-color")
 
     def set_hex(self):
         if not self.uses_color:
             return
         v = self.hex_var.get().strip().lstrip("#").lower()
         if len(v) == 6 and all(ch in "0123456789abcdef" for ch in v) and v != self.color:
-            self.color = v
-            self.show_color()
-            self.apply_lighting()
+            self.set_color(v)
         else:
             self.show_color()
+
+    def edit_button(self, button):
+        if self.dialog is None:
+            ButtonDialog(self, button)
+
+    def edit_macro(self, slot):
+        if self.dialog is None:
+            MacroDialog(self, slot)
+
+    def factory_reset(self):
+        if messagebox.askokcancel("Factory reset", "This puts lighting, DPI and buttons back to how the mouse came, on all 3 "
+                                  "profiles. Your macros and saved effects stay.\n\nThis can't be undone.",
+                                  icon="warning", default="cancel", parent=self.root):
+            self.cmd(["factory-reset", "--yes"])
 
     def capture(self):
         self.cmd(["capture"], "capture")
@@ -548,16 +1188,16 @@ class App:
     # ---- state → widgets ------------------------------------------------------------------------------------
     def after_command(self, err, done=None):
         self.refresh(force=done is None)
-        if err:
-            self.status(err, error=True)
         if done:
-            done()
+            done(err)
+        elif err:
+            self.status(err, error=True)
 
     def poll(self):
         """Pick up changes made by the Stream Deck, the command line or outside GloryMouseUnlock."""
         self.follow_system()
         if self.worker.q.empty() and not self.dragging:
-            self.worker.call(lambda: self.worker._send([]), lambda: None)
+            self.worker.call(lambda: self.worker._send([]), lambda err: err and self.status(err, error=True))
         self.root.after(POLL_MS, self.poll)
 
     def show_owner(self, state):
@@ -603,6 +1243,8 @@ class App:
         try:
             if dev:
                 tag = "tested" if dev["tested"] else "untested: settings, DPI and buttons only"
+                if dev["tested"] and not dev.get("extras"):
+                    tag = f"firmware {dev.get('firmware')} not checked yet: no macros"
                 self.device_label.configure(text=f"{dev['name']}  ·  {tag}")
             else:
                 self.device_label.configure(text="No supported mouse found. Plug it in by cable.")
@@ -624,13 +1266,17 @@ class App:
                     self.mode_var.set(MINE + live.get("title", "effect"))
                 else:
                     self.mode_var.set(next(x[0] for x in MODES if x[1] == "live" and x[2] == live["name"]))
-                    self.color = live["color"]
+                    self.colors, self.picked = [live["color"]], 0
                 self.bright_var.set(live["brightness"])
                 self.speed_var.set(live["speed"])
             else:
                 self.mode_var.set(next((x[0] for x in MODES if x[1] == "builtin" and x[2] == lt["effect"]), MODES[0][0]))
-                if lt.get("colors"):
-                    self.color = lt["colors"][0]
+                if lt.get("colors") and lt["effect"] in USES_COLOR:
+                    n = m.EFFECT_COLORS.get(lt["effect"], 1)
+                    self.colors = (list(lt["colors"]) + ["0000ff"] * (lt["effect"] == "rave"))[:n]
+                    self.picked = min(self.picked, len(self.colors) - 1)
+                    if n > 1:
+                        self.palettes[lt["effect"]] = list(self.colors)
                 self.bright_var.set(lt.get("brightness", 100))
                 self.speed_var.set(lt.get("speed", 50))
             _, kind, name = self.mode()
@@ -655,21 +1301,45 @@ class App:
                            command=lambda i=i: self.cmd(["dpi-stage", str(i)], "dpi")
                            ).grid(row=0, column=i - 1, sticky="ew", padx=(0 if i == 1 else 6, 0))
             self.stages_var.set(" ".join(str(s["dpi"]) for s in perf["stages"]))
+            self.stage_colors.show(s["color"] for s in perf["stages"])
             self.poll_var.set(f"{perf['polling']} Hz")
+            self.lod_var.set(words(LIFT_OFF, perf["lod"], ""))
+            self.debounce_var.set(f"{perf['debounce']} ms")
+            self.sync_var.set(perf["motion_sync"])
+
+            extra = bool(dev and dev.get("extras"))
+            off = perf.get("lights_off", 0)
+            self.idle_var.set(words(LIGHTS_OFF, off, f"{off} minutes"))
+            self.idle_box.configure(state="readonly" if extra else "disabled")
+            self.reset_button.state(["!disabled" if extra else "disabled"])
+            self.sync_button.state(["!disabled" if dev and dev.get("readback") else "disabled"])
+            self.bindings, self.macros = prof["bindings"], state.get("macros") or {}
+            for button, label in self.action_labels.items():
+                label.configure(text=describe(self.bindings.get(button, m.DEFAULT_BINDINGS[button]), self.macros))
+            for i, label in enumerate(self.macro_labels):
+                x = self.macros.get(str(i + 1))
+                label.configure(text=x["name"] if x else "Empty", foreground=T.fg if x else T.dim)
+                self.macro_buttons[i].configure(text="Edit…" if x else "Create…", state="normal" if extra else "disabled")
+            self.version_label.configure(text=f"{m.APP_NAME} {m.APP_VERSION}" + (
+                f"  ·  mouse firmware {dev['firmware']}" if dev and dev.get("firmware") else ""))
         finally:
             self.updating = False
 
     def show_color(self):
-        """The colour, or an empty crossed-out swatch when the effect doesn't use one."""
+        """The colours, or an empty crossed-out box when the effect doesn't use any."""
         used = self.uses_color
         self.hex_var.set("#" + self.color if used else "")
         self.hex_box.state(["!disabled"] if used else ["disabled"])
-        self.swatch.delete("all")
-        self.swatch.configure(cursor="hand2" if used else "arrow")
-        if used:
-            self.swatch.create_rectangle(0, 0, 60, 60, fill="#" + self.color, outline="")
+        self.swatch.show(self.colors if used else [], self.picked)
+        most = m.EFFECT_COLORS["breathing"]
+        if used and self.mode()[1:] == ("builtin", "breathing"):  # the one effect that can have more or fewer colours
+            self.more.pack(side="right", padx=(4, 0), before=self.swatch)
+            self.fewer.pack(side="right", padx=(8, 0), before=self.swatch)
+            self.more.state(["!disabled" if len(self.colors) < most else "disabled"])
+            self.fewer.state(["!disabled" if len(self.colors) > 1 else "disabled"])
         else:
-            self.swatch.create_line(0, 29, 46, 0, fill=T.edge, width=2)
+            self.more.pack_forget()
+            self.fewer.pack_forget()
 
     def status(self, text, error=False):
         self.status_error = error
