@@ -34,7 +34,7 @@ Made for the **Glorious Model O2 Mini (wired)**. The wired Model O2 and Model D2
 - **Profiles:** switch between the mouse's 3 onboard profiles.
 - **Reads your mouse:** on start it reads what's actually saved on the mouse, so it shows your real settings.
 
-![The GloryMouseUnlock app: lighting, button remapping, macros, DPI and profiles for a Glorious mouse, all on one screen](docs/app.png)
+![The GloryMouseUnlock app: lighting, button remapping, macros, DPI and profiles for a Glorious mouse, all on one screen](docs/app-window.png)
 
 Three ways to use it, all sharing the same settings:
 
