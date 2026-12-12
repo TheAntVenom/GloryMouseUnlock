@@ -1,19 +1,28 @@
-# GloryMouseUnlock
+# GloryMouseUnlock: RGB and settings software for Glorious mice
 
-Open-source control for Glorious mice: lighting, **live effects**, DPI, polling rate, buttons and profiles.
-No Glorious Core required.
+Free, open-source Windows software for **Glorious gaming mice**. Change the RGB lighting, design **custom lighting
+effects**, and set DPI, polling rate, buttons and profiles, from a desktop app, a **Stream Deck** or the command line.
+It's an alternative to Glorious Core, which doesn't need to be installed.
 
-> Unofficial. Not affiliated with, endorsed by or supported by Glorious. "Glorious" and "Model O2" are
+Made for the **Glorious Model O2 Mini (wired)**. The wired Model O2 and Model D2 should work too, but are untested: see
+[supported mice](#supported-glorious-mice).
+
+**[Download for Windows](../../releases/latest)** · [Make your own effects](#make-your-own-rgb-effects) ·
+[Install](#install) · [FAQ](#faq)
+
+![The effects creator: a Glorious Model O2 Mini with a rainbow effect on both light bars, next to the effect's layers and settings](docs/effects-creator.png)
+
+> Unofficial. Not affiliated with, endorsed by or supported by Glorious. "Glorious", "Glorious Core" and "Model O2" are
 > trademarks of their owner and are used here only to say which hardware this works with.
 
 ## What it does
 
-- **Lighting:** every built-in effect, any colour, brightness and speed.
+- **RGB lighting:** every built-in effect, any color, brightness and speed.
 - **Live effects:** Fire, Candle, Waterfall, Ocean, Twinkle and Heartbeat, rendered on your PC and streamed to the
-  mouse at 30 to 60 frames a second. They use the mouse's temporary colour mode, so nothing is written to the
+  mouse at 30 to 60 frames a second. They use the mouse's temporary color mode, so nothing is written to the
   mouse while they run, and there's no wear.
 - **Effects creator:** build your own live effects from up to 16 layers (travel, chase, flash, sparkle, flicker, a
-  step-by-step painter and more), each with its own colours, timing and blending. It opens in your browser, plays on
+  step-by-step painter and more), each with its own colors, timing and blending. It opens in your browser, plays on
   the mouse as you edit, and lets you save effects or share them as text.
 - **DPI:** pick a stage, edit the stage list (up to 6), change the polling rate, lift-off distance, debounce and
   motion sync.
@@ -22,12 +31,14 @@ No Glorious Core required.
 - **Profiles:** switch between the mouse's 3 onboard profiles.
 - **Reads your mouse:** on start it reads what's actually saved on the mouse, so it shows your real settings.
 
+<img src="docs/app.png" width="380" alt="The GloryMouseUnlock app: lighting effect, color, brightness, DPI stages and polling rate for a Glorious mouse">
+
 Three ways to use it, all sharing the same settings:
 
 | | |
 |---|---|
 | **Desktop app** | `GloryMouseUnlock.exe`: a small window that follows your Windows light or dark setting. |
-| **Stream Deck plugin** | buttons and dials for colour, live effects (including your own), brightness, DPI and profiles. |
+| **Stream Deck plugin** | buttons and dials for color, live effects (including your own), brightness, DPI and profiles. |
 | **Command line** | `gmu.exe`: for scripts, hotkeys (AutoHotkey etc.) or anything else. |
 
 Behind all three is one small **background service** that owns the mouse and runs live effects. It starts by
@@ -39,15 +50,15 @@ The effects creator's page is served by that service to your own PC only (`127.0
 hands out. It runs only while the creator is in use, and stops about 15 seconds after you close the page. Shared
 effects are plain settings, never code, and every value is checked when one is loaded.
 
-## Make your own effects
+## Make your own RGB effects
 
 Click **Effects creator…** in the app, or run `gmu creator`. The creator opens in your browser.
 
 1. Pick a starting point from **Open an effect**, try **Surprise me**, or start from a blank effect.
 2. Click **Show on mouse** to see every change on the mouse as you make it.
-3. Add layers. Each one answers four questions: what the light does, what colour it is, when it happens, and where
+3. Add layers. Each one answers four questions: what the light does, what color it is, when it happens, and where
    it is. The top layer is drawn last, and can cover, brighten or tint the layers below.
-4. Want the same effect in another colour? Slide **Shift all colors** above the layers, then save it under a new name.
+4. Want the same effect in another color? Slide **Shift all colors** above the layers, then save it under a new name.
 5. Name it and click **Save**. It then appears in the app's lighting menu as "Mine: …", in the Stream Deck's
    **Mouse Live Effect** settings under **My effects**, and as `gmu play "My effect"`.
 
@@ -55,23 +66,23 @@ Click **Effects creator…** in the app, or run `gmu creator`. The creator opens
 |---|---|
 | Hold | stays still |
 | Pulse | fades in and out |
-| Travel | rolls colours along the mouse |
+| Travel | rolls colors along the mouse |
 | Chase | runs a dot with a tail along the lights |
 | Flash | bursts and fades away, like lightning |
 | Sparkle | pops single lights at random |
 | Flicker | wobbles unevenly, like a flame |
 | Paint | plays steps you paint light by light |
 
-The O2 Mini has seven separate lights from back to front. Both side bars always show the same colours, so an effect
+The O2 Mini has seven separate lights from back to front. Both side bars always show the same colors, so an effect
 can't make the left and right sides differ. **Share** turns an effect into text that someone else can paste in.
 
-## Supported mice
+## Supported Glorious mice
 
 | Mouse | Status |
 |---|---|
-| Model O2 Mini (wired) | **Tested.** Everything works. |
-| Model O2 (wired) | Should work, **untested.** Settings, DPI and buttons only; live effects and reading settings back are switched off. |
-| Model D2 (wired) | Should work, **untested.** Same as the Model O2. |
+| Glorious Model O2 Mini (wired) | **Tested.** Everything works. |
+| Glorious Model O2 (wired) | Should work, **untested.** Settings, DPI and buttons only; live effects and reading settings back are switched off. |
+| Glorious Model D2 (wired) | Should work, **untested.** Same as the Model O2. |
 | Wireless models, Pro series, Model I / I2, O3 / D3, Model O Eternal | Not supported yet: they use different protocols. |
 
 The two untested mice use exactly the same code in Glorious Core as the O2 Mini, so their settings commands are
@@ -81,7 +92,7 @@ someone checks those mice's firmware the same way. If you have one of these mice
 ## Install
 
 1. Download `GloryMouseUnlock-windows.zip` (and the `.streamDeckPlugin` if you use a Stream Deck) from the
-   [releases page](../../releases).
+   [releases page](../../releases/latest).
 2. Unzip the `GloryMouseUnlock` folder anywhere you like (for example `C:\Program Files\GloryMouseUnlock`) and run
    `GloryMouseUnlock.exe` once. Windows may warn about an unknown publisher, because the app isn't code-signed.
 3. **Stream Deck (optional):** double-click `GloryMouseUnlock.streamDeckPlugin`. The plugin uses the app you
@@ -130,7 +141,8 @@ instead of the installed app.
 | `PROTOCOL.md` | the USB protocol and firmware notes |
 | `tools/` | research scripts: reading Glorious Core's app package, and disassembling firmware images (you supply the files); `effects_parity.py` checks that the creator's preview matches what the mouse shows |
 
-All the logic lives in `o2mini.py` and `effects.py`, so a new interface (a tray icon, a web page, another macro pad) only needs to
+All the logic lives in `o2mini.py` and `effects.py`, so a new interface (a tray icon, a web page,
+another macro pad) only needs to
 run `gmu` commands or talk to `gmu serve` (one JSON request per line on stdin, one reply per line on stdout), which
 forwards to the service.
 
@@ -162,7 +174,7 @@ Every packet passes an allow-list before it reaches USB, set per mouse model:
 
 - **Settings commands** (profile, lighting, buttons, DPI): the same ones Glorious Core sends. They store settings in
   the mouse's settings memory, never in its program memory.
-- **Temporary colour commands:** RAM only; unplugging the mouse clears them.
+- **Temporary color commands:** RAM only; unplugging the mouse clears them.
 - **Read commands:** read only.
 
 Firmware updates, the bootloader, program-memory writes and sensor-register writes are **never** sent, on any
@@ -172,6 +184,30 @@ mouse. The allow-list is `allowed_commands()` in `o2mini.py`.
 
 The protocol was worked out from Glorious Core's own behaviour and the O2 Mini's firmware, for compatibility.
 No Glorious code or files are included. See [PROTOCOL.md](PROTOCOL.md) for the full packet format.
+
+## FAQ
+
+**Can I control a Glorious mouse without Glorious Core?**
+Yes, if it's one of the [supported mice](#supported-glorious-mice). GloryMouseUnlock talks to the mouse directly. You
+still need Glorious Core for firmware updates, which this app never does.
+
+**Does it work with the original Model O, Model D or wireless models?**
+No. They use different protocols. Other open-source projects cover some of them:
+[gloriousctl](https://github.com/enkore/gloriousctl) (Model O and D, Linux and BSD),
+[mxw](https://github.com/korkje/mxw) (Model O and D Wireless) and
+[o2ctl](https://github.com/danexpo/o2ctl) (Model O2 Wireless, Linux).
+
+**Does it work with Glorious keyboards, such as the GMMK?**
+No, only mice.
+
+**Is there a Mac or Linux version?**
+No, Windows only. The [protocol notes](PROTOCOL.md) are there for anyone who wants to build one.
+
+**Do I need a Stream Deck?**
+No. The plugin is optional.
+
+**Do effects keep playing when I close the app?**
+Yes. Built-in effects run on the mouse itself, and live effects run in a small background service.
 
 ## Contributing
 
