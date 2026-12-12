@@ -26,8 +26,8 @@ Three ways to use it, all sharing the same settings:
 
 | | |
 |---|---|
-| **Desktop app** | `GloryMouseUnlock.exe`: a small window. |
-| **Stream Deck plugin** | buttons and dials for colour, live effects, brightness, DPI and profiles. |
+| **Desktop app** | `GloryMouseUnlock.exe`: a small window that follows your Windows light or dark setting. |
+| **Stream Deck plugin** | buttons and dials for colour, live effects (including your own), brightness, DPI and profiles. |
 | **Command line** | `gmu.exe`: for scripts, hotkeys (AutoHotkey etc.) or anything else. |
 
 Behind all three is one small **background service** that owns the mouse and runs live effects. It starts by
@@ -37,6 +37,31 @@ puts the mouse's saved lighting back.
 
 The effects creator's page is served by that service to your own PC only (`127.0.0.1`), and needs a key only the app
 hands out. Shared effects are plain settings, never code, and every value is checked when one is loaded.
+
+## Make your own effects
+
+Click **Effects creator…** in the app, or run `gmu creator`. The creator opens in your browser.
+
+1. Pick a starting point from **Open an effect**, try **Surprise me**, or start from a blank effect.
+2. Click **Show on mouse** to see every change on the mouse as you make it.
+3. Add layers. Each one answers four questions: what the light does, what colour it is, when it happens, and where
+   it is. The top layer is drawn last, and can cover, brighten or tint the layers below.
+4. Name it and click **Save**. It then appears in the app's lighting menu as "Mine: …", in the Stream Deck's
+   **Mouse Live Effect** settings under **My effects**, and as `gmu play "My effect"`.
+
+| Motion | What it does |
+|---|---|
+| Hold | stays still |
+| Pulse | fades in and out |
+| Travel | rolls colours along the mouse |
+| Chase | runs a dot with a tail along the lights |
+| Flash | bursts and fades away, like lightning |
+| Sparkle | pops single lights at random |
+| Flicker | wobbles unevenly, like a flame |
+| Paint | plays steps you paint light by light |
+
+The O2 Mini has seven separate lights from back to front. Both side bars always show the same colours, so an effect
+can't make the left and right sides differ. **Share** turns an effect into text that someone else can paste in.
 
 ## Supported mice
 
@@ -60,8 +85,11 @@ someone checks those mice's firmware the same way. If you have one of these mice
 3. **Stream Deck (optional):** double-click `GloryMouseUnlock.streamDeckPlugin`. The plugin uses the app you
    just installed. Run the app once first so the plugin can find it.
 
-Close Glorious Core while using GloryMouseUnlock, or the two will fight over the mouse. Your settings live in
-`%APPDATA%\GloryMouseUnlock`.
+**Updating:** quit Stream Deck, close the app and run `gmu service-stop`. Then replace the `GloryMouseUnlock` folder,
+open the app, and install the new plugin if you use one. Your settings and saved effects are kept.
+
+Close Glorious Core while using GloryMouseUnlock, or the two will fight over the mouse. Your settings and saved
+effects live in `%APPDATA%\GloryMouseUnlock`.
 
 ### Running from source
 
@@ -109,7 +137,8 @@ forwards to the service.
 ```
 gmu color ff0000 --brightness 80
 gmu effect wave --speed 70
-gmu live fire --color ff3000         (Ctrl+C stops)
+gmu live fire --color ff3000         (keeps running in the background)
+gmu live-stop                        (back to the saved lighting)
 gmu creator                          (open the effects creator)
 gmu play "My effect"                 (play an effect you saved there; gmu effects lists them)
 gmu dpi 800
