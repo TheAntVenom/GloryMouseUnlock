@@ -722,6 +722,7 @@ class LiveEngine:
         self.effect = None
         self.thread = None
         self.stop_event = threading.Event()
+        self.held = False  # Windows is shutting down: nothing may light the mouse up again
 
     @property
     def running(self):
@@ -729,6 +730,8 @@ class LiveEngine:
 
     def start(self, effect):
         self.stop(restore=False)
+        if self.held:
+            return
         self.effect = effect
         self.stop_event.clear()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -1556,6 +1559,56 @@ COMMAND_LOCK = threading.RLock()  # one command at a time per process (serve loo
 STARTUP_RETRY = 2.0  # seconds between looks for a mouse that isn't there yet
 
 
+DARK_PATH = os.path.join(DATA_DIR, "lights-out")  # there while the lights are off for a shutdown
+
+
+def watch_for_shutdown(going, staying):
+    """Windows shutting down or signing out: going() runs as soon as Windows says so, and staying() if it's then
+    cancelled. Windows tells programs in groups; this one asks to be in the first group ordinary programs can be in,
+    so the lights go off before Windows gets round to ending programs. That needs no admin rights and delays nothing.
+    The messages only go to windows, so this makes one that's never shown."""
+    import ctypes
+    from ctypes import wintypes as W
+    kernel, user = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32")
+    if not kernel.SetProcessShutdownParameters(0x3FE, 0):
+        log("couldn't ask to hear about shutdowns early")
+    LRESULT = ctypes.c_ssize_t
+    PROC = ctypes.WINFUNCTYPE(LRESULT, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
+    user.DefWindowProcW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+    user.DefWindowProcW.restype = LRESULT
+    user.CreateWindowExW.restype = W.HWND
+    user.CreateWindowExW.argtypes = [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                     ctypes.c_int, W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID]
+
+    class WNDCLASS(ctypes.Structure):
+        _fields_ = [("style", W.UINT), ("proc", PROC), ("extra", ctypes.c_int), ("extra2", ctypes.c_int),
+                    ("instance", W.HINSTANCE), ("icon", W.HICON), ("cursor", W.HANDLE), ("brush", W.HBRUSH),
+                    ("menu", W.LPCWSTR), ("name", W.LPCWSTR)]
+
+    def proc(window, message, wparam, lparam):
+        if message in (0x11, 0x16):  # WM_QUERYENDSESSION, WM_ENDSESSION (wparam 0: the shutdown was cancelled)
+            try:
+                (going if message == 0x11 else staying if not wparam else (lambda: None))()
+            except Exception:
+                log(traceback.format_exc())
+            return 1 if message == 0x11 else 0  # 1: fine to shut down, nothing here holds it up
+        return user.DefWindowProcW(window, message, wparam, lparam)
+
+    def run():
+        handler = PROC(proc)  # kept alive for as long as the window
+        kind = WNDCLASS(proc=handler, instance=kernel.GetModuleHandleW(None), name="GloryMouseUnlock service")
+        user.RegisterClassW(ctypes.byref(kind))
+        if not user.CreateWindowExW(0, kind.name, kind.name, 0, 0, 0, 0, 0, None, None, kind.instance, None):
+            log("couldn't watch for shutdowns")
+            return
+        message = W.MSG()
+        while user.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+            user.TranslateMessage(ctypes.byref(message))
+            user.DispatchMessageW(ctypes.byref(message))
+
+    threading.Thread(target=run, daemon=True, name="shutdown").start()
+
+
 def startup(mouse, engine, resume=True, wait=False):
     """Shared start-up for the plugin server and the desktop app: find the mouse, read its saved settings into
     state.json where that's supported (read only), and resume a live effect that was running before.
@@ -1602,6 +1655,13 @@ def _startup_found(mouse, engine, resume):
             engine.start(make_effect(live, state.get("calibration")))
         except Exception:
             log("could not resume live effect\n" + traceback.format_exc())
+    if os.path.exists(DARK_PATH):  # the lights were turned off for a shutdown, and the mouse may have stayed on since
+        try:
+            if not engine.running and dev.get("readback"):
+                restore_saved_lighting(mouse)
+            os.remove(DARK_PATH)
+        except (OSError, SystemExit):
+            log("could not put the lighting back after a shutdown\n" + traceback.format_exc())
 
 
 # ---------------------------------------------------------------- who controls what ("owners")
@@ -1693,7 +1753,7 @@ def core_running():
 # stops an effect, and two interfaces never fight over the mouse. The service starts on demand, or with Windows if
 # the user turns that on.
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.2"
 # Clients restart a service that runs different code: the version for the packaged app, the file time from source.
 CODE_STAMP = APP_VERSION if FROZEN else "src-%.0f" % max(
     os.path.getmtime(os.path.join(os.path.dirname(os.path.abspath(__file__)), f)) for f in ("o2mini.py", "effects.py", "creator.py", "macros.py"))
@@ -1866,11 +1926,32 @@ def service():
     stopping = threading.Event()
     watch = {"baseline": None}
 
+    def lights_out():
+        """Shutting down: turn the lights off first, before anything else. It's the temporary colour mode, so nothing
+        is saved on the mouse; the next start-up puts the lighting back."""
+        engine.held = True
+        engine.stop(restore=False)
+        dev = mouse.device
+        if dev and dev.get("direct"):
+            mouse.send_raw(direct_all_report(b"\0\0\0"))
+            open(DARK_PATH, "w").close()
+        log("Windows is shutting down: lights off")
+
+    def lights_on():
+        engine.held = False
+        log("the shutdown was cancelled")
+        with COMMAND_LOCK:
+            _startup_found(mouse, engine, True)
+
+    watch_for_shutdown(lights_out, lights_on)
+
     def execute(args, client):
         ok, err, result = True, None, None
         captured = io.StringIO()
         try:
-            if args:
+            if args and engine.held:
+                ok, err = False, "Windows is shutting down"
+            elif args:
                 with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
                     try:
                         with COMMAND_LOCK:
@@ -1899,7 +1980,7 @@ def service():
         mouse's saved settings every few seconds (read only), and record them as an outside owner."""
         while not stopping.wait(3.0):
             dev = mouse.device
-            if not dev or not dev.get("readback") or not COMMAND_LOCK.acquire(blocking=False):
+            if not dev or not dev.get("readback") or engine.held or not COMMAND_LOCK.acquire(blocking=False):
                 continue
             try:
                 prof = mouse.read(CMD_READ_STATUS)[2]

@@ -19,8 +19,8 @@ using System.Windows.Threading;
 
 [assembly: AssemblyTitle("GloryMouseUnlock")]
 [assembly: AssemblyProduct("GloryMouseUnlock")]
-[assembly: AssemblyVersion("1.3.1.0")]
-[assembly: AssemblyInformationalVersion("1.3.1")]  // shown in the window
+[assembly: AssemblyVersion("1.3.2.0")]
+[assembly: AssemblyInformationalVersion("1.3.2")]  // shown in the window
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 
 class App : Application
